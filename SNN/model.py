@@ -1,4 +1,4 @@
-from data.load_data import load_sst2
+from data.load_sst2 import load_sst2
 
 dataset = load_sst2()
 
