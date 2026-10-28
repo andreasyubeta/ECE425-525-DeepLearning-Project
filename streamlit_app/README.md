@@ -8,6 +8,9 @@ fields are empty or whitespace-only, the app prompts you to enter text.
 Model inference will be added later. Comments in `app.py` explain where to put
 trained checkpoints, how to restore model parameters and the training vocabulary,
 and where to connect each model's inference to its corresponding input.
+The shared preprocessing module provides `Vocabulary.load()` to restore
+`data/vocabulary.json` without downloading the training dataset; see the
+[preprocessing instructions](../data/README.md).
 
 ## Run locally
 

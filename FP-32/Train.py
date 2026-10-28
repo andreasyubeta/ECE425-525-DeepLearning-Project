@@ -1,261 +1,210 @@
-import sys
+# Purpose:
+# Train the FP32 transformer on the shared SST-2 splits and vocabulary.
+# Save the epoch with the lowest validation loss for later Streamlit inference.
+
+import argparse
+import hashlib
+import math
 from pathlib import Path
+import sys
+import tempfile
 
 import torch
-from torch.utils.data import Dataset, DataLoader
+from torch import nn
+from torch.utils.data import DataLoader, Dataset
 
-# Allows us to import data/load_sst2.py from the project root
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.append(str(PROJECT_ROOT))
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-from data.load_sst2 import load_sst2
-from model import FP32SentimentTransformer, Vocabulary
+from data.preprocessing import DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, prepare_data
+from model import EMBED_DIM, FF_DIM, NUM_HEADS, FP32SentimentTransformer
 
 
-# =========================
-# SETTINGS
-# =========================
-
+DEFAULT_CHECKPOINT_PATH = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "fp32.pt"
 BATCH_SIZE = 64
 NUM_EPOCHS = 5
 LEARNING_RATE = 3e-4
 
 
-# =========================
-# DATASET WRAPPER
-# =========================
-
 class SST2Dataset(Dataset):
+    """Encode each split once, then supply integer IDs and labels in batches."""
 
     def __init__(self, split, vocabulary):
-        self.split = split
-        self.vocabulary = vocabulary
+        self.input_ids = vocabulary.batch_encode(split["sentence"])
+        self.labels = torch.tensor(split["label"], dtype=torch.long)
 
     def __len__(self):
-        return len(self.split)
+        return len(self.labels)
 
     def __getitem__(self, index):
+        return self.input_ids[index], self.labels[index]
 
-        sentence = self.split[index]["sentence"]
-        label = self.split[index]["label"]
-
-        # Convert sentence → list of 32 integer token IDs
-        input_ids = self.vocabulary.encode(sentence)
-
-        return (
-            torch.tensor(input_ids, dtype=torch.long),
-            torch.tensor(label, dtype=torch.long)
-        )
-
-
-# =========================
-# VALIDATION FUNCTION
-# =========================
 
 def evaluate(model, data_loader, loss_function, device):
-
+    """Return example-weighted loss and accuracy without updating parameters."""
     model.eval()
-
     total_loss = 0.0
     total_correct = 0
     total_examples = 0
-
     with torch.no_grad():
-
         for input_ids, labels in data_loader:
-
-            input_ids = input_ids.to(device)
-            labels = labels.to(device)
-
+            input_ids, labels = input_ids.to(device), labels.to(device)
             logits = model(input_ids)
-
-            loss = loss_function(logits, labels)
-
-            total_loss += loss.item() * labels.size(0)
-
-            predictions = logits.argmax(dim=1)
-
-            total_correct += (
-                predictions == labels
-            ).sum().item()
-
+            total_loss += loss_function(logits, labels).item() * labels.size(0)
+            total_correct += (logits.argmax(dim=1) == labels).sum().item()
             total_examples += labels.size(0)
-
-    average_loss = total_loss / total_examples
-
-    accuracy = total_correct / total_examples
-
-    return average_loss, accuracy
+    if not total_examples:
+        raise ValueError("Evaluation requires a nonempty dataset.")
+    return total_loss / total_examples, total_correct / total_examples
 
 
-# =========================
-# MAIN TRAINING CODE
-# =========================
-
-def main():
-
-    torch.manual_seed(42)
-
-    # ---------------------
-    # 1. LOAD SST-2
-    # ---------------------
-
-    dataset = load_sst2()
-
-    train_split = dataset["train"]
-    validation_split = dataset["validation"]
-
-    print("Training examples:", len(train_split))
-    print("Validation examples:", len(validation_split))
-
-
-    # ---------------------
-    # 2. BUILD VOCABULARY
-    # ---------------------
-
-    print("\nBuilding vocabulary...")
-
-    vocabulary = Vocabulary(
-        train_split["sentence"]
-    )
-
-    print(
-        "Vocabulary size:",
-        len(vocabulary.token_to_id)
-    )
+def save_checkpoint(path, model, **metadata):
+    """Save portable CPU weights, replacing the previous checkpoint atomically."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint = {
+        "model_state_dict": {
+            name: tensor.detach().cpu() for name, tensor in model.state_dict().items()
+        },
+        **metadata,
+    }
+    # A partial write must not destroy the previous best epoch's checkpoint.
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+    try:
+        torch.save(checkpoint, temporary_path)
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
 
 
-    # ---------------------
-    # 3. CREATE DATASETS
-    # ---------------------
+def train(
+    *,
+    epochs=NUM_EPOCHS,
+    batch_size=BATCH_SIZE,
+    learning_rate=LEARNING_RATE,
+    checkpoint_path=DEFAULT_CHECKPOINT_PATH,
+    seed=42,
+    device="auto",
+):
+    """Run full training/validation and return the best checkpoint's path."""
+    if epochs < 1 or batch_size < 1:
+        raise ValueError("epochs and batch_size must be positive integers.")
+    if not math.isfinite(learning_rate) or learning_rate <= 0:
+        raise ValueError("learning_rate must be finite and positive.")
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(device)
+    torch.manual_seed(seed)
 
-    train_dataset = SST2Dataset(
-        train_split,
-        vocabulary
-    )
-
-    validation_dataset = SST2Dataset(
-        validation_split,
-        vocabulary
-    )
-
-
-    # ---------------------
-    # 4. CREATE MINI-BATCHES
-    # ---------------------
-
+    # Keep the shared split seed at its default (42); --seed controls model
+    # initialization and batch ordering without changing the saved vocabulary.
+    dataset, vocabulary = prepare_data()
+    vocabulary_sha256 = hashlib.sha256(DEFAULT_VOCABULARY_PATH.read_bytes()).hexdigest()
     train_loader = DataLoader(
-        train_dataset,
-        batch_size=BATCH_SIZE,
-        shuffle=True
+        SST2Dataset(dataset["train"], vocabulary),
+        batch_size=batch_size,
+        shuffle=True,
+        generator=torch.Generator().manual_seed(seed),
     )
-
     validation_loader = DataLoader(
-        validation_dataset,
-        batch_size=BATCH_SIZE,
-        shuffle=False
+        SST2Dataset(dataset["validation"], vocabulary), batch_size=batch_size
     )
 
+    model = FP32SentimentTransformer().to(device)
+    loss_function = nn.CrossEntropyLoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
+    checkpoint_path = Path(checkpoint_path).resolve()
+    best_validation_loss = float("inf")
+    best_epoch = 0
 
-    # ---------------------
-    # 5. DEVICE
-    # ---------------------
+    print(f"Training examples: {len(train_loader.dataset)}", flush=True)
+    print(f"Validation examples: {len(validation_loader.dataset)}", flush=True)
+    print(f"Shared vocabulary: {DEFAULT_VOCABULARY_PATH}", flush=True)
+    print(f"Device: {device} | Checkpoint: {checkpoint_path}", flush=True)
 
-    device = torch.device(
-        "cuda"
-        if torch.cuda.is_available()
-        else "cpu"
-    )
-
-    print("Using device:", device)
-
-
-    # ---------------------
-    # 6. MODEL
-    # ---------------------
-
-    model = FP32SentimentTransformer()
-
-    model = model.to(device)
-
-
-    # ---------------------
-    # 7. LOSS + OPTIMIZER
-    # ---------------------
-
-    loss_function = torch.nn.CrossEntropyLoss()
-
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=LEARNING_RATE
-    )
-
-
-    # ---------------------
-    # 8. TRAIN
-    # ---------------------
-
-    for epoch in range(NUM_EPOCHS):
-
-        model.train()
-
+    for epoch in range(1, epochs + 1):
+        model.train()  # Re-enable dropout after the previous validation pass.
         total_loss = 0.0
         total_examples = 0
-
         for input_ids, labels in train_loader:
-
-            input_ids = input_ids.to(device)
-            labels = labels.to(device)
-
-            # Reset gradients
-            optimizer.zero_grad()
-
-            # Forward pass
-            logits = model(input_ids)
-
-            # Loss
-            loss = loss_function(
-                logits,
-                labels
-            )
-
-            # Backpropagation
+            input_ids, labels = input_ids.to(device), labels.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            loss = loss_function(model(input_ids), labels)
+            if not torch.isfinite(loss).item():
+                raise RuntimeError("Training loss is nonfinite; check data and training settings.")
             loss.backward()
-
-            # Update parameters
             optimizer.step()
-
-            total_loss += (
-                loss.item()
-                * labels.size(0)
-            )
-
+            total_loss += loss.item() * labels.size(0)
             total_examples += labels.size(0)
 
-
-        training_loss = (
-            total_loss / total_examples
-        )
-
-
-        # -----------------
-        # VALIDATION
-        # -----------------
-
-        validation_loss, accuracy = evaluate(
-            model,
-            validation_loader,
-            loss_function,
-            device
-        )
-
-
+        training_loss = total_loss / total_examples
+        validation_loss, accuracy = evaluate(model, validation_loader, loss_function, device)
+        if not math.isfinite(validation_loss):
+            raise RuntimeError("Validation loss is nonfinite; the checkpoint was not updated.")
         print(
-            f"Epoch {epoch + 1}/{NUM_EPOCHS} | "
-            f"Train Loss: {training_loss:.4f} | "
-            f"Val Loss: {validation_loss:.4f} | "
-            f"Val Accuracy: {accuracy * 100:.2f}%"
+            f"Epoch {epoch}/{epochs} | Train Loss: {training_loss:.4f} | "
+            f"Val Loss: {validation_loss:.4f} | Val Accuracy: {accuracy:.2%}",
+            flush=True,
         )
+
+        if validation_loss < best_validation_loss:
+            save_checkpoint(
+                checkpoint_path,
+                model,
+                epoch=epoch,
+                training_loss=training_loss,
+                validation_loss=validation_loss,
+                validation_accuracy=accuracy,
+                model_config={
+                    "vocab_size": VOCAB_SIZE,
+                    "max_length": MAX_LENGTH,
+                    "embed_dim": EMBED_DIM,
+                    "num_heads": NUM_HEADS,
+                    "ff_dim": FF_DIM,
+                    "num_layers": 1,
+                    "num_classes": 2,
+                    "dropout": 0.1,
+                },
+                training_config={
+                    "epochs": epochs,
+                    "batch_size": batch_size,
+                    "learning_rate": learning_rate,
+                    "seed": seed,
+                    "split_seed": 42,
+                    "val_fraction": 0.1,
+                },
+                vocabulary_path=DEFAULT_VOCABULARY_PATH.relative_to(PROJECT_ROOT).as_posix(),
+                vocabulary_sha256=vocabulary_sha256,
+                class_labels=["negative", "positive"],
+            )
+            best_validation_loss = validation_loss
+            best_epoch = epoch
+            print(f"Saved best checkpoint (epoch {epoch}).", flush=True)
+
+    print(f"Best epoch: {best_epoch} | Validation loss: {best_validation_loss:.4f}", flush=True)
+    print(f"Weights saved to: {checkpoint_path}", flush=True)
+    return checkpoint_path
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Train FP32 and save its best validation checkpoint.")
+    parser.add_argument("--epochs", type=int, default=NUM_EPOCHS)
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--learning-rate", type=float, default=LEARNING_RATE)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT_PATH)
+    args = parser.parse_args()
+    train(
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        learning_rate=args.learning_rate,
+        checkpoint_path=args.checkpoint,
+        seed=args.seed,
+        device=args.device,
+    )
 
 
 if __name__ == "__main__":

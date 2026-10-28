@@ -1,17 +1,34 @@
+<!-- Purpose:
+Document the FP32 architecture, training command, checkpoint format, and checks.
+-->
+
 # FP32 sentiment transformer
 
 Run from the repository root:
 
 ```sh
 python3 -m pip install -r FP-32/requirements.txt
-python3 FP-32/model.py
+python3 FP-32/train.py
 ```
 
 Run the behavior checks with `python3 -m unittest discover -s FP-32 -v`.
 
-The script demonstrates vocabulary construction, one training step, and inference
-on four small examples. It does not download data. Its predictions are not useful
-until the model has been trained on a real sentiment dataset.
+`model.py` defines the architecture. Importing it does not load data or run
+training. `train.py` prepares the shared SST-2 splits and JSON vocabulary, trains
+for five epochs with AdamW (batch size 64, learning rate 0.0003), and saves the
+epoch with the lowest validation loss to `streamlit_app/checkpoints/fp32.pt`.
+The default output path is independent of the terminal's working directory.
+
+Training uses CUDA when available and CPU otherwise. You can override settings:
+
+```sh
+python3 FP-32/train.py --epochs 10 --batch-size 64 --learning-rate 0.0003 --device cpu
+```
+
+`--checkpoint PATH` changes the output location. `--seed` controls model
+initialization and batch ordering; the shared data split keeps seed 42 so that
+all variants use the same training vocabulary. Validation runs after every epoch;
+the test split is kept out of training and checkpoint selection.
 
 | Component | Configuration |
 | --- | --- |
@@ -60,14 +77,25 @@ for saving a checkpoint. The code comments explain each of these at its use site
 
 ## Using SST-2
 
-From a script inside `FP-32`, import the model with
-`from model import FP32SentimentTransformer, Vocabulary`. Build the vocabulary from
-`train_data["sentence"]` supplied by the existing `data/load_sst2.py` loader:
+The shared [`data/preprocessing.py`](../data/README.md) pipeline loads SST-2,
+splits it, builds a training-only vocabulary, and saves it to
+`data/vocabulary.json`. `train.py` uses this pipeline automatically:
+
+```sh
+python3 FP-32/train.py
+```
+
+To prepare the data without training, run `python3 -m data.preprocessing` from
+the project root. Model code imports the shared `Vocabulary` and preprocessing
+constants rather than defining its own. A training script can use:
 
 ```python
 import torch
+from data.preprocessing import prepare_data
+from model import FP32SentimentTransformer
 
-vocabulary = Vocabulary(train_data["sentence"])
+dataset, vocabulary = prepare_data()
+train_data = dataset["train"]
 input_ids = vocabulary.batch_encode(train_data["sentence"][:16])
 labels = torch.tensor(train_data["label"][:16], dtype=torch.long)
 model = FP32SentimentTransformer()
@@ -75,14 +103,33 @@ logits = model(input_ids)
 loss = torch.nn.CrossEntropyLoss()(logits, labels)
 ```
 
-The loader needs the separate `datasets` package. Use the training-step pattern
-in `demo()` repeatedly over shuffled training batches and epochs, then evaluate
-on validation data with `eval()` and `no_grad()`. Reuse the training vocabulary for
-validation and inference to avoid vocabulary leakage. It keeps the 5998 most
-frequent ordinary tokens, plus `<pad>` and `<unk>`; smaller corpora naturally use
-fewer entries. Each sentence is truncated or padded to 32 tokens.
+The requirements include `datasets` for SST-2 loading. Existing vocabulary files
+are reused after checking that their mapping matches the current training split.
+For inference, restore the mapping using `Vocabulary.load()` from
+`data.preprocessing`; there is no need to load SST-2 again. Preserve that JSON
+file with model weights trained using it, and keep the tokenizer unchanged.
 
-Save the vocabulary mapping alongside the model's `state_dict`, as shown in the
-code. Keep the same tokenizer when reloading. This implementation provides the
-architecture and an API demonstration; it does not include a full SST-2 training
-run or a trained checkpoint.
+## Checkpoint loading
+
+Each checkpoint contains `model_state_dict` (CPU tensors), the selected epoch's
+metrics, model and training settings, class labels, and the shared vocabulary's
+path and SHA-256 checksum. Only improvements in validation loss replace the
+checkpoint; writes are atomic to preserve the previous file if saving fails.
+The weights support `torch.load(..., weights_only=True)`.
+
+After importing the architecture and shared vocabulary, Streamlit can load:
+
+```python
+checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+model = FP32SentimentTransformer(dropout=checkpoint["model_config"]["dropout"])
+model.load_state_dict(checkpoint["model_state_dict"])
+model.eval()
+vocabulary = Vocabulary.load()
+
+with torch.no_grad():
+    probabilities = model(vocabulary.batch_encode([text])).softmax(dim=-1)
+```
+
+Keep the shared JSON vocabulary with the corresponding checkpoint. Its checksum
+can be compared with `checkpoint["vocabulary_sha256"]` to verify the mapping.
+The class label order is negative (0), positive (1).
