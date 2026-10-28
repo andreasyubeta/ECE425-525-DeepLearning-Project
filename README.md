@@ -3,6 +3,9 @@ Interactive streamlit app to educate experience students of Deep Learning on
 different methods of making "harware friendly" edge deployable transformer 
 models.
 
+The Streamlit application lives in [`streamlit_app/`](streamlit_app/README.md),
+which includes setup and run instructions.
+
 Using 1 layer, 2 heads, d_model=64, d_ff=128, max_len=32 architecture
 
 We will develop four small transformer-based sentiment classification models using PyTorch. They will use the same text preprocessing and training dataset.  
@@ -67,4 +70,4 @@ Instead of applying conventional softmax, the proposed strategy will be to calcu
 
 We plan to start with 2 and then move to 4 timesteps after developing the functional model.  
 
-WE will need to write a custom module to compute element-wise logical operations or binary matrix multiplications across sequence tokens over time. 
+WE will need to write a custom module to compute element-wise logical operations or binary matrix multiplications across sequence tokens over time.
