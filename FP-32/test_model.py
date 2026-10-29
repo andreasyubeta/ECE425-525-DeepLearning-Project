@@ -1,4 +1,6 @@
-"""Behavior checks: run ``python3 -m unittest discover -s FP-32 -v``."""
+# Purpose:
+# Verify FP32 forward/backward behavior, precision, padding, and input validation.
+# Run with: python3 -m unittest discover -s FP-32 -v
 
 import unittest
 

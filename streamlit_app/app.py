@@ -24,15 +24,17 @@ st.set_page_config(page_title="ECE425-525 Deep Text Input", layout = "centered")
 # once inference is implemented, and add their dependencies to requirements.txt.
 # Instantiate each model with the SAME architecture settings used in training
 # (vocab_size=6000, max_length=32, embed_dim=64, num_heads=2, ff_dim=128 for FP32).
-# FP32 currently defines these as constants in FP-32/model.py.
-# Load a checkpoint saved using the dictionary format in that file's demo():
+# Vocabulary size and sequence length come from data/preprocessing.py;
+# FP32 architecture settings are defined in FP-32/model.py.
+# Load a checkpoint saved by FP-32/train.py:
 #   checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
 #   model = FP32SentimentTransformer()
 #   model.load_state_dict(checkpoint["model_state_dict"])
 #   model.eval()
 # Restore the saved vocabulary rather than fitting it on the entered text:
-#   vocabulary = Vocabulary([])
-#   vocabulary.token_to_id = checkpoint["token_to_id"]
+#   from data.preprocessing import DEFAULT_VOCABULARY_PATH, Vocabulary
+#   vocabulary = Vocabulary.load(DEFAULT_VOCABULARY_PATH)
+# Ensure the project root is on sys.path before importing data.preprocessing.
 # Return the model and vocabulary from the cached loader.
 # INT8 must recreate the same quantization configuration before restoring its
 # quantized checkpoint; converting FP32 weights with .to(torch.int8) is not enough.

@@ -1,1 +1,4 @@
+# Purpose:
+# Install PyTorch for FP32 training/inference and datasets for shared SST-2 loading.
 torch>=2.2
+datasets>=2.18,<5
