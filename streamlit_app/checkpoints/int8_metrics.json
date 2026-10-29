@@ -1,0 +1,49 @@
+{
+  "validation_loss": 0.4080843210220337,
+  "validation_accuracy": 0.8106904231625836,
+  "test_loss": 0.4552903213632216,
+  "test_accuracy": 0.7821100917431193,
+  "model_config": {
+    "vocab_size": 6000,
+    "max_length": 32,
+    "embed_dim": 64,
+    "num_heads": 2,
+    "ff_dim": 128,
+    "num_layers": 1,
+    "num_classes": 2,
+    "dropout": 0.1
+  },
+  "quantization_config": {
+    "method": "post_training_dynamic",
+    "weight_dtype": "qint8",
+    "linear_layers": [
+      "q_proj",
+      "k_proj",
+      "v_proj",
+      "out_proj",
+      "linear1",
+      "linear2",
+      "classifier"
+    ],
+    "floating_operations": [
+      "token_embedding",
+      "position_embedding",
+      "attention_score_matmul",
+      "softmax",
+      "layer_norm",
+      "residual_add",
+      "mean_pooling"
+    ]
+  },
+  "class_labels": [
+    "negative",
+    "positive"
+  ],
+  "vocabulary_path": "data/vocabulary.json",
+  "vocabulary_sha256": "0511b60c8712bd9a6ddd582c3c81e950e4ee15021bcf5e48a1b276b06b31c48d",
+  "source_fp32_epoch": 5,
+  "source_fp32_validation_accuracy": 0.8103934669636229,
+  "source_fp32_state_bytes": 1683699,
+  "int8_state_bytes": 1591421,
+  "state_size_ratio_vs_fp32": 0.945193291675056
+}
