@@ -50,6 +50,21 @@ class CheckpointLoadingTests(unittest.TestCase):
                     self.assertEqual(result["prediction"], int(expected.argmax()))
                     self.assertEqual(result["class_labels"], ("negative", "positive"))
 
+    def test_heatmaps_exclude_padding_and_preserve_repeated_positions(self):
+        for name in ("FP32", "INT8"):
+            result = run_inference(name, "Good good movie!")
+            self.assertEqual(result["token_labels"], ["1: good", "2: good", "3: movie", "4: !"])
+            self.assertEqual(result["attention_weights"].shape, (2, 4, 4))
+            for key in ("q", "k", "v"):
+                self.assertEqual(result[key].shape, (2, 4, 32))
+            self.assertEqual(result["ffn_hidden"].shape, (4, 128))
+            torch.testing.assert_close(result["attention_weights"].sum(-1), torch.ones(2, 4))
+            long = run_inference(name, "good " * 40)
+            self.assertTrue(long["truncated"])
+            self.assertEqual(len(long["token_labels"]), 32)
+            empty = run_inference(name, "")
+            self.assertEqual(empty["token_labels"], ["1: <unk>"])
+
 
 if __name__ == "__main__":
     unittest.main()

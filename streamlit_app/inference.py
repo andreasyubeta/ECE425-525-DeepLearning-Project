@@ -97,16 +97,26 @@ def run_inference(model_name: str, text: str) -> dict:
     """Encode with the training vocabulary and return detached prediction data."""
     loaded = load_model(model_name)
     input_ids = loaded.vocabulary.batch_encode([text])
+    tokens = loaded.vocabulary.tokenize(text)
+    displayed_tokens = tokens[:MAX_LENGTH] or ["<unk>"]
+    count = len(displayed_tokens)
     with torch.inference_mode():
-        logits = loaded.model(input_ids)
-        probabilities = logits.softmax(dim=-1)
-        confidence, prediction = probabilities.max(dim=-1)
+        outputs = loaded.model.forward_with_intermediates(input_ids)
+        if hasattr(outputs, "as_dict"):
+            outputs = outputs.as_dict()
     return {
-        "logits": logits[0].cpu(),
-        "probabilities": probabilities[0].cpu(),
-        "prediction": int(prediction.item()),
-        "confidence": float(confidence.item()),
+        "logits": outputs["logits"][0].cpu(),
+        "probabilities": outputs["probabilities"][0].cpu(),
+        "prediction": int(outputs["prediction"].item()),
+        "confidence": float(outputs["confidence"].item()),
         "class_labels": tuple(loaded.metadata["class_labels"]),
+        "token_labels": [f"{index + 1}: {token}" for index, token in enumerate(displayed_tokens)],
+        "truncated": len(tokens) > MAX_LENGTH,
+        "attention_weights": outputs["attention_weights"][0, :, :count, :count].cpu(),
+        "q": outputs["q"][0, :, :count, :].cpu(),
+        "k": outputs["k"][0, :, :count, :].cpu(),
+        "v": outputs["v"][0, :, :count, :].cpu(),
+        "ffn_hidden": outputs["ffn_hidden"][0, :count, :].cpu(),
         "metrics": {
             key: loaded.metadata[key]
             for key in ("validation_accuracy", "test_accuracy", "state_size_ratio_vs_fp32")

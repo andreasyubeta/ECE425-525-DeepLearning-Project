@@ -81,6 +81,20 @@ class SentimentTransformerTests(unittest.TestCase):
                 with self.assertRaises(error):
                     self.model(ids)
 
+    def test_intermediates_preserve_logits_and_mask_padding(self):
+        self.model.eval()
+        ids = torch.tensor([[2, 3, 0], [4, 5, 6]], dtype=torch.long)
+        with torch.inference_mode():
+            expected = self.model(ids)
+            output = self.model.forward_with_intermediates(ids)
+        torch.testing.assert_close(output["logits"], expected, rtol=1e-5, atol=1e-6)
+        self.assertEqual(output["attention_weights"].shape, (2, 2, 3, 3))
+        self.assertEqual(output["q"].shape, (2, 2, 3, 32))
+        self.assertEqual(output["ffn_hidden"].shape, (2, 3, 128))
+        self.assertEqual(output["attention_weights"][0, :, :, 2].count_nonzero(), 0)
+        torch.testing.assert_close(output["attention_weights"].sum(dim=-1), torch.ones(2, 2, 3))
+        self.assertTrue((output["ffn_hidden"] >= 0).all())
+
     def test_vocabulary_frequency_unknown_padding_and_truncation(self) -> None:
         vocabulary = Vocabulary(["Good good good film", "Bad film"])
         self.assertEqual(vocabulary.token_to_id["good"], 2)

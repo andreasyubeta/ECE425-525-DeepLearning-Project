@@ -71,7 +71,7 @@ class FP32SentimentTransformer(nn.Module):
         # 64 features to two scores: negative sentiment and positive sentiment.
         self.classifier = nn.Linear(EMBED_DIM, 2, dtype=torch.float32)
 
-    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+    def _forward_impl(self, input_ids: torch.Tensor, collect: bool = False):
         # forward() describes how registered modules connect. Call model(ids)
         # rather than model.forward(ids): nn.Module.__call__ handles hooks too.
         if input_ids.dtype != torch.long:
@@ -99,7 +99,28 @@ class FP32SentimentTransformer(nn.Module):
             positions = torch.arange(sequence_length, device=input_ids.device).unsqueeze(0)
             x = self.token_embedding(input_ids) + self.position_embedding(positions)
             x = self.embedding_dropout(x)  # Shape: [batch, tokens, 64].
-            x = self.encoder(x, src_key_padding_mask=padding_mask)
+            if collect:
+                # Request per-head weights from the trained attention module.
+                # Use the encoder's own layers so checkpoint parameters and the
+                # post-norm residual ordering remain identical to normal inference.
+                q, k, v = nn.functional.linear(
+                    x, self.encoder.self_attn.in_proj_weight, self.encoder.self_attn.in_proj_bias
+                ).chunk(3, dim=-1)
+                head_dim = EMBED_DIM // NUM_HEADS
+                q, k, v = (
+                    value.reshape(batch_size, sequence_length, NUM_HEADS, head_dim).transpose(1, 2)
+                    for value in (q, k, v)
+                )
+                attention_output, attention_weights = self.encoder.self_attn(
+                    x, x, x, key_padding_mask=padding_mask,
+                    need_weights=True, average_attn_weights=False,
+                )
+                x = self.encoder.norm1(x + self.encoder.dropout1(attention_output))
+                ffn_hidden = self.encoder.activation(self.encoder.linear1(x))
+                ffn_output = self.encoder.linear2(self.encoder.dropout(ffn_hidden))
+                x = self.encoder.norm2(x + self.encoder.dropout2(ffn_output))
+            else:
+                x = self.encoder(x, src_key_padding_mask=padding_mask)
 
             # Pool token features into one sentence vector. Attention masks
             # exclude padded KEYS, but padded query positions can still produce
@@ -109,4 +130,23 @@ class FP32SentimentTransformer(nn.Module):
 
             # Return logits, without softmax. nn.CrossEntropyLoss expects these
             # raw scores and handles log-softmax internally during training.
-            return self.classifier(sentence_features)  # Shape: [batch, 2].
+            logits = self.classifier(sentence_features)  # Shape: [batch, 2].
+            if not collect:
+                return logits
+            probabilities = logits.softmax(dim=-1)
+            confidence, prediction = probabilities.max(dim=-1)
+            return {
+                "logits": logits, "probabilities": probabilities,
+                "prediction": prediction, "confidence": confidence,
+                "attention_weights": attention_weights, "q": q, "k": k, "v": v,
+                "ffn_hidden": ffn_hidden, "encoded_tokens": x,
+                "sentence_features": sentence_features,
+            }
+
+    def forward(self, input_ids: torch.Tensor) -> torch.Tensor:
+        """Return raw logits for training and ordinary inference."""
+        return self._forward_impl(input_ids)
+
+    def forward_with_intermediates(self, input_ids: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Return logits and per-head/FFN tensors for the Streamlit visualizations."""
+        return self._forward_impl(input_ids, collect=True)

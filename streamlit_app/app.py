@@ -4,7 +4,6 @@ from pathlib import Path
 import sys
 
 import altair as alt
-import numpy as np
 import pandas as pd
 import streamlit as st
 
@@ -13,17 +12,13 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from streamlit_app.inference import SUPPORTED_MODELS, run_inference
+from data.preprocessing import MAX_LENGTH
 
 st.set_page_config(page_title="ECE425-525 Deep Text Input", layout = "centered")
 
 MODEL_NAMES = ("FP32", "INT8", "SNN", "BNN")
 
-MAX_LENGTH = 32
-EMBED_DIM = 64
 NUM_HEADS = 2
-FF_DIM = 128
-HEAD_DIM = EMBED_DIM // NUM_HEADS
-CLASS_NAMES = ("Negative", "Positive")
 VIEWS = ("Prediction", "Attention scores", "Q", "K", "V", "FFN")
 VIEWS_HEAD = ("Attention scores", "Q", "K", "V")
 
@@ -37,7 +32,6 @@ def contains_text(inputs):
 
 def draw_heatmap(matrix, row_labels,column_labels, x_title, y_title, show_column_label = True):
     """Draws a heatmap with the given matrix, row labels, and column labels."""
-    #Not called yet until we have real outputs
 
     squares = []
     for row_index, row_label in enumerate(row_labels):
@@ -65,8 +59,10 @@ def draw_heatmap(matrix, row_labels,column_labels, x_title, y_title, show_column
     st.altair_chart(chart)
     
 def show_view(view, head, result):
-    """Shows the spot for whichever view is selected in the sidebar"""
-
+    """Render checkpoint predictions or padding-free intermediate tensors."""
+    token_labels = result["token_labels"]
+    if result["truncated"]:
+        st.caption(f"Input was truncated to its first {MAX_LENGTH} tokens.")
 
     if view == "Prediction":
         labels = result["class_labels"]
@@ -92,28 +88,27 @@ def show_view(view, head, result):
 
 
     elif view == "Attention scores":
-        #TODO ATTENTION HEATMAP
-        #Needs the attention weights for this head
-        st.caption("Row = Q\nColumn = K")
-        st.info(f"Attention heatmap for {head_label(head)} will appear here.")
+        st.caption(f"Normalized attention weights for {head_label(head)}. Rows = queries; columns = keys.")
+        draw_heatmap(
+            result["attention_weights"][head], token_labels, token_labels,
+            "Key token", "Query token",
+        )
 
     elif view == "FFN":
-        #TODO: FFN HEATMAP
-        #Needs the ff hidden activations after Relu SHAPE: [T, FF_DIM]
-        #Call this when done
-        #draw_heatmap(ffn, token_labels, neuron_labels, 
-        #    "Hidden neuron", "token", show_column_labels=False)
-        st.caption(f"Hidden activations in the feedforward block (64 -> {FF_DIM} -> 64).")
-        st.info("FFN heatmap will appear here")
+        matrix = result["ffn_hidden"]
+        st.caption("Feedforward hidden activations after ReLU.")
+        draw_heatmap(
+            matrix, token_labels, [str(index + 1) for index in range(matrix.shape[-1])],
+            "Hidden neuron", "Token", show_column_label=False,
+        )
 
     elif view in ("Q", "K", "V"):
-        #TODO: Q/K/V ATTENTION HEATMAP
-        #Needs the attention weights for this view shape: [T,HEAD_DIM]
-        #Call this when done
-        #draw_heatmap(matrix, token_labels, feature_labels, 
-        #    "Feature", "Token", show_column_labels=False)
-        st.caption(f"Attention scores for {view} will appear here.")
-        st.info("Attention heatmap will appear here.")
+        matrix = result[view.lower()][head]
+        st.caption(f"{view} projection features for {head_label(head)}.")
+        draw_heatmap(
+            matrix, token_labels, [str(index + 1) for index in range(matrix.shape[-1])],
+            "Feature", "Token", show_column_label=False,
+        )
 
 
 with st.sidebar:

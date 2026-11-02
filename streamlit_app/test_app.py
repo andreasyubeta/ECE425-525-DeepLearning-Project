@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
@@ -24,6 +25,24 @@ class StreamlitAppTests(unittest.TestCase):
             table = app.dataframe[index].value
             self.assertEqual(list(table["Class"]), ["Negative", "Positive"])
             self.assertEqual(list(table["Probability"]), [f"{float(p):.1%}" for p in result["probabilities"]])
+
+    def test_all_heatmaps_and_heads_reuse_submitted_results(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        for model in ("fp32", "int8"):
+            app.text_area(key=f"{model}_text").set_value("good " * 40)
+        app.button[0].click().run()
+        confidences = [metric.value for metric in app.metric if metric.label == "Confidence"]
+        with patch("streamlit_app.inference.run_inference", side_effect=AssertionError("Unexpected inference rerun")):
+            for view in ("Attention scores", "Q", "K", "V", "FFN"):
+                app.radio[0].set_value(view).run()
+                self.assertFalse(app.exception)
+                self.assertEqual(len(app.get("vega_lite_chart")), 2)
+                if view != "FFN":
+                    app.radio[1].set_value(1).run()
+                    self.assertFalse(app.exception)
+                    self.assertEqual(len(app.get("vega_lite_chart")), 2)
+            app.radio[0].set_value("Prediction").run()
+        self.assertEqual([metric.value for metric in app.metric if metric.label == "Confidence"], confidences)
 
 
 if __name__ == "__main__":
