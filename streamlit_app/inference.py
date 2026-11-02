@@ -1,0 +1,93 @@
+"""Checkpoint loading and shared preprocessing for the Streamlit interface."""
+
+from dataclasses import dataclass
+from functools import lru_cache
+import importlib.util
+from pathlib import Path
+import sys
+from typing import Any
+
+import streamlit as st
+import torch
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from data.preprocessing import (
+    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, Vocabulary, load_checkpoint_vocabulary,
+)
+
+CHECKPOINT_DIRECTORY = Path(__file__).resolve().parent / "checkpoints"
+SUPPORTED_MODELS = ("FP32", "INT8")
+
+
+@dataclass
+class LoadedModel:
+    model: Any
+    vocabulary: Vocabulary
+    metadata: dict
+
+
+@lru_cache(maxsize=2)
+def model_module(model_name: str):
+    """Load model files under distinct names without changing `from model` imports."""
+    directory = {"FP32": "FP-32", "INT8": "INT8"}[model_name]
+    name = f"ece425_{model_name.lower()}_model"
+    spec = importlib.util.spec_from_file_location(name, PROJECT_ROOT / directory / "model.py")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def validate_metadata(metadata: dict) -> None:
+    expected = {
+        "vocab_size": VOCAB_SIZE, "max_length": MAX_LENGTH, "embed_dim": 64,
+        "num_heads": 2, "ff_dim": 128, "num_layers": 1, "num_classes": 2,
+    }
+    config = metadata.get("model_config", {})
+    for key, value in expected.items():
+        if config.get(key) != value:
+            raise ValueError(f"Checkpoint {key} must be {value}; got {config.get(key)!r}.")
+    labels = metadata.get("class_labels")
+    if (
+        not isinstance(labels, (list, tuple)) or len(labels) != 2
+        or any(not isinstance(label, str) or not label for label in labels)
+        or len(set(labels)) != 2
+    ):
+        raise ValueError("Checkpoint must provide two distinct class labels.")
+
+
+@st.cache_resource(show_spinner="Loading sentiment model…")
+def _load_cached(model_name, checkpoint_path, checkpoint_revision, vocabulary_path, vocabulary_revision):
+    module = model_module(model_name)
+    if model_name == "INT8":
+        model, metadata = module.load_int8_checkpoint(checkpoint_path)
+        config = metadata.get("quantization_config", {})
+        if config.get("method") != "post_training_dynamic" or config.get("weight_dtype") != "qint8":
+            raise ValueError("INT8 checkpoint must use post-training dynamic qint8 quantization.")
+    else:
+        metadata = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+        validate_metadata(metadata)
+        model = module.FP32SentimentTransformer(
+            dropout=float(metadata["model_config"].get("dropout", 0.1))
+        )
+        model.load_state_dict(metadata["model_state_dict"], strict=True)
+    validate_metadata(metadata)
+    vocabulary = load_checkpoint_vocabulary(metadata, vocabulary_path)
+    return LoadedModel(model=model.cpu().eval(), vocabulary=vocabulary, metadata=metadata)
+
+
+def load_model(model_name, checkpoint_path=None, vocabulary_path=DEFAULT_VOCABULARY_PATH):
+    """Reuse a model until its checkpoint or vocabulary file changes."""
+    if model_name not in SUPPORTED_MODELS:
+        raise ValueError(f"{model_name} inference is not available yet.")
+    checkpoint_path = Path(checkpoint_path or CHECKPOINT_DIRECTORY / f"{model_name.lower()}.pt").resolve()
+    vocabulary_path = Path(vocabulary_path).resolve()
+    checkpoint_stat = checkpoint_path.stat()
+    vocabulary_stat = vocabulary_path.stat()
+    return _load_cached(
+        model_name, str(checkpoint_path), (checkpoint_stat.st_mtime_ns, checkpoint_stat.st_size),
+        str(vocabulary_path), (vocabulary_stat.st_mtime_ns, vocabulary_stat.st_size),
+    )

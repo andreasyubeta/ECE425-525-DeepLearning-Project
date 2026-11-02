@@ -261,6 +261,19 @@ class INT8SentimentTransformer(nn.Module):
         return self._forward_impl(input_ids, collect=True)
 
 
+def configure_quantized_engine() -> str:
+    """Select an available CPU backend before creating/restoring packed weights."""
+    available = torch.backends.quantized.supported_engines
+    current = torch.backends.quantized.engine
+    if current != "none" and current in available:
+        return current
+    for engine in ("x86", "fbgemm", "qnnpack", "onednn"):
+        if engine in available:
+            torch.backends.quantized.engine = engine
+            return engine
+    raise RuntimeError("This PyTorch installation has no supported INT8 CPU backend.")
+
+
 def quantize_dynamic_int8(model: INT8SentimentTransformer) -> INT8SentimentTransformer:
     """Convert every explicit Linear layer to dynamic qint8 for CPU inference.
 
@@ -269,6 +282,7 @@ def quantize_dynamic_int8(model: INT8SentimentTransformer) -> INT8SentimentTrans
     quantizes inputs inside those Linear operations, while keeping module inputs
     and outputs floating point.
     """
+    configure_quantized_engine()
     model = model.cpu().eval()
     quantized = torch.ao.quantization.quantize_dynamic(
         model,
@@ -309,6 +323,7 @@ def build_int8_from_fp32_checkpoint(
 
 def load_int8_checkpoint(checkpoint_path: str | Path) -> tuple[INT8SentimentTransformer, dict[str, Any]]:
     """Recreate the quantized architecture and restore an exported INT8 state."""
+    configure_quantized_engine()
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     config = checkpoint.get("model_config", {})
     model = INT8SentimentTransformer(dropout=float(config.get("dropout", 0.1)))
