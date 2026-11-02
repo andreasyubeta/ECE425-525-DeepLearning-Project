@@ -91,3 +91,20 @@ def load_model(model_name, checkpoint_path=None, vocabulary_path=DEFAULT_VOCABUL
         model_name, str(checkpoint_path), (checkpoint_stat.st_mtime_ns, checkpoint_stat.st_size),
         str(vocabulary_path), (vocabulary_stat.st_mtime_ns, vocabulary_stat.st_size),
     )
+
+
+def run_inference(model_name: str, text: str) -> dict:
+    """Encode with the training vocabulary and return detached prediction data."""
+    loaded = load_model(model_name)
+    input_ids = loaded.vocabulary.batch_encode([text])
+    with torch.inference_mode():
+        logits = loaded.model(input_ids)
+        probabilities = logits.softmax(dim=-1)
+        confidence, prediction = probabilities.max(dim=-1)
+    return {
+        "logits": logits[0].cpu(),
+        "probabilities": probabilities[0].cpu(),
+        "prediction": int(prediction.item()),
+        "confidence": float(confidence.item()),
+        "class_labels": tuple(loaded.metadata["class_labels"]),
+    }

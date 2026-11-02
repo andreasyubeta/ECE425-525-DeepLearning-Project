@@ -6,7 +6,7 @@ import unittest
 
 import torch
 
-from streamlit_app.inference import load_model, model_module
+from streamlit_app.inference import load_model, model_module, run_inference
 
 
 class CheckpointLoadingTests(unittest.TestCase):
@@ -36,6 +36,19 @@ class CheckpointLoadingTests(unittest.TestCase):
                 load_model("FP32", checkpoint_path=Path(directory) / "missing.pt")
         with self.assertRaisesRegex(ValueError, "not available"):
             load_model("SNN")
+
+    def test_submitted_inference_matches_direct_model_calls(self):
+        for name in ("FP32", "INT8"):
+            for text in ("This movie was wonderful!", "terrible film", "unseenword123", "good " * 40):
+                with self.subTest(model=name, text=text):
+                    loaded = load_model(name)
+                    with torch.inference_mode():
+                        expected = loaded.model(loaded.vocabulary.batch_encode([text]))[0]
+                    result = run_inference(name, text)
+                    torch.testing.assert_close(result["logits"], expected)
+                    torch.testing.assert_close(result["probabilities"], expected.softmax(dim=-1))
+                    self.assertEqual(result["prediction"], int(expected.argmax()))
+                    self.assertEqual(result["class_labels"], ("negative", "positive"))
 
 
 if __name__ == "__main__":
