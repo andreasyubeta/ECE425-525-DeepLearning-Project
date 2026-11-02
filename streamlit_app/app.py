@@ -120,13 +120,11 @@ with st.sidebar:
     head = st.radio("Attention head", options=range(NUM_HEADS), format_func=head_label, horizontal = True, disabled = view not in VIEWS_HEAD )
 
     st.header("SNN settings")
-    snn_is_selected = "SNN" in selected_models
-
-    #TODO: pass timesteps and threshhold into the SNN model when its connected
-    timesteps = st.slider("Timesteps", min_value=1, max_value=8, value=2, disabled = not snn_is_selected, 
+    st.caption("SNN inference is not available yet.")
+    timesteps = st.slider("Timesteps", min_value=1, max_value=8, value=2, disabled=True,
                             help = "How many simulation steps the spiking network runs")
 
-    threshold = st.slider("Threshold", min_value=0.1, max_value=2.0, value=1.0, disabled = not snn_is_selected,
+    threshold = st.slider("Threshold", min_value=0.1, max_value=2.0, value=1.0, disabled=True,
                             help = "The firing threshold for the spiking neurons")
 
 st.title("Transformer Explorer")

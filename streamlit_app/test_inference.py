@@ -1,12 +1,14 @@
 """Offline inference checks using the committed checkpoints."""
 
 from pathlib import Path
+import os
+import shutil
 from tempfile import TemporaryDirectory
 import unittest
 
 import torch
 
-from streamlit_app.inference import load_model, model_module, run_inference
+from streamlit_app.inference import CHECKPOINT_DIRECTORY, load_model, model_module, run_inference
 
 
 class CheckpointLoadingTests(unittest.TestCase):
@@ -27,8 +29,32 @@ class CheckpointLoadingTests(unittest.TestCase):
             path = Path(directory) / "vocabulary.json"
             from data.preprocessing import Vocabulary
             Vocabulary(["different words"]).save(path)
-            with self.assertRaisesRegex(ValueError, "vocabulary does not match"):
-                load_model("FP32", vocabulary_path=path)
+            for name in ("FP32", "INT8"):
+                with self.assertRaisesRegex(ValueError, "vocabulary does not match"):
+                    load_model(name, vocabulary_path=path)
+
+    def test_replacing_checkpoint_refreshes_cached_weights(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fp32.pt"
+            shutil.copyfile(CHECKPOINT_DIRECTORY / "fp32.pt", path)
+            first = load_model("FP32", checkpoint_path=path)
+            previous_revision = path.stat().st_mtime_ns
+            checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+            checkpoint["model_state_dict"]["classifier.bias"] += 1
+            torch.save(checkpoint, path)
+            os.utime(path, ns=(previous_revision + 1_000_000_000, previous_revision + 1_000_000_000))
+            refreshed = load_model("FP32", checkpoint_path=path)
+            self.assertIsNot(first, refreshed)
+            torch.testing.assert_close(refreshed.model.classifier.bias, first.model.classifier.bias + 1)
+
+    def test_incompatible_checkpoint_configuration_is_rejected(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "fp32.pt"
+            checkpoint = torch.load(CHECKPOINT_DIRECTORY / "fp32.pt", map_location="cpu", weights_only=True)
+            checkpoint["model_config"]["num_heads"] = 4
+            torch.save(checkpoint, path)
+            with self.assertRaisesRegex(ValueError, "num_heads must be 2"):
+                load_model("FP32", checkpoint_path=path)
 
     def test_missing_checkpoint_and_unimplemented_model(self):
         with TemporaryDirectory() as directory:

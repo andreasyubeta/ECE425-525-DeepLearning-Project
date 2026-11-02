@@ -44,6 +44,48 @@ class StreamlitAppTests(unittest.TestCase):
             app.radio[0].set_value("Prediction").run()
         self.assertEqual([metric.value for metric in app.metric if metric.label == "Confidence"], confidences)
 
+    def test_blank_submission_clears_previous_results(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        app.text_area(key="fp32_text").set_value("A good movie")
+        app.button[0].click().run()
+        self.assertEqual(len(app.metric), 2)
+        app.text_area(key="fp32_text").set_value("   ")
+        app.button[0].click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.warning), 1)
+        self.assertFalse(app.metric)
+        self.assertEqual(app.session_state["inference_results"], {})
+
+    def test_unimplemented_models_show_availability_without_inference(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        app.text_area(key="snn_text").set_value("A good movie")
+        app.text_area(key="bnn_text").set_value("A bad movie")
+        with patch("streamlit_app.inference.run_inference") as inference:
+            app.button[0].click().run()
+            inference.assert_not_called()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.info), 2)
+        self.assertFalse(app.metric)
+
+    def test_failed_checkpoint_does_not_block_other_model(self):
+        from streamlit_app.inference import load_model
+
+        def load_with_missing_fp32(name):
+            if name == "FP32":
+                raise FileNotFoundError("FP32 checkpoint is missing")
+            return load_model(name)
+
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        for model in ("fp32", "int8"):
+            app.text_area(key=f"{model}_text").set_value("A good movie")
+        with patch("streamlit_app.inference.load_model", side_effect=load_with_missing_fp32):
+            app.button[0].click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(len(app.error), 1)
+        self.assertIn("checkpoint is missing", app.error[0].value)
+        self.assertEqual(len(app.metric), 2)
+        self.assertEqual(set(app.session_state["inference_results"]), {"INT8"})
+
 
 if __name__ == "__main__":
     unittest.main()

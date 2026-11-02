@@ -13,26 +13,26 @@ Shared SST-2 loading, splitting, and JSON vocabulary handling live in
 ## Directory layout
 
 Items marked **planned** describe the intended structure; those files have not
-been implemented yet. The INT8, SNN, and BNN `model.py` files currently contain
-dataset-loading stubs rather than model architectures.
+been implemented yet. FP32 and INT8 inference and visualizations are connected
+to their checkpoints. SNN and BNN `model.py` files still contain dataset-loading stubs.
 
 ```text
 ECE425-525-DeepLearning-Project/
 ├── README.md
 ├── FP-32/
 │   ├── model.py
-│   ├── train.py
+│   ├── Train.py
 │   ├── test_model.py
 │   ├── test_train.py
 │   ├── requirements.txt
 │   └── README.md
 ├── INT8/
-│   ├── model.py                 # Existing stub; architecture planned
-│   ├── train.py                 # Planned: quantization preparation and export
-│   ├── test_model.py            # Planned
-│   ├── test_train.py            # Planned
+│   ├── model.py                 # Explicit attention and dynamic INT8 quantization
+│   ├── Train.py                 # FP32 conversion, evaluation, and export
+│   ├── test_model.py
+│   ├── test_train.py
 │   ├── requirements.txt         # Planned
-│   └── README.md                # Planned
+│   └── README.md
 ├── SNN/
 │   ├── model.py                 # Existing stub; architecture planned
 │   ├── train.py                 # Planned: spiking-model training
@@ -54,23 +54,28 @@ ECE425-525-DeepLearning-Project/
 │   ├── load_sst2.py
 │   ├── vocabulary.json
 │   ├── test_preprocessing.py
+│   ├── test_vocabulary_compatibility.py
 │   └── README.md
 └── streamlit_app/
     ├── app.py
+    ├── inference.py
+    ├── test_app.py
+    ├── test_inference.py
     ├── requirements.txt
     ├── README.md
     └── checkpoints/
         ├── fp32.pt              # Trained FP32 weights and metadata
-        ├── int8.pt              # Planned
+        ├── int8.pt              # Quantized INT8 weights and metadata
+        ├── int8_metrics.json    # Exported evaluation and model-size metrics
         ├── snn.pt               # Planned
         └── bnn.pt               # Planned
 ```
 
 ### Files within each model directory
 
-Each model directory follows the same division of responsibilities. FP32 has
-these files implemented; the corresponding files for the other variants are
-planned, as marked above.
+Each model directory follows the same division of responsibilities. FP32 and
+INT8 are implemented; the other variants are planned, as marked above. Their
+tracked training entry points are `FP-32/Train.py` and `INT8/Train.py`.
 
 | File | Purpose |
 | --- | --- |
@@ -86,7 +91,7 @@ The training workflow differs by model:
 | Directory | Training/preparation workflow | Checkpoint |
 | --- | --- | --- |
 | `FP-32/` | Implemented: train the FP32 transformer with AdamW and save the epoch with the lowest validation loss. Defaults: 5 epochs, batch size 64, learning rate `3e-4`. | `streamlit_app/checkpoints/fp32.pt` |
-| `INT8/` | Planned: start from trained FP32 weights and quantize the selected layers. Conversion, calibration, or additional training will depend on the quantization method chosen. | `streamlit_app/checkpoints/int8.pt` |
+| `INT8/` | Implemented: map trained FP32 weights into explicit attention projections, dynamically quantize seven linear layers, evaluate, and export. | `streamlit_app/checkpoints/int8.pt` |
 | `SNN/` | Planned: train the spiking architecture, including its neuron settings and simulation timesteps. | `streamlit_app/checkpoints/snn.pt` |
 | `BNN/` | Planned: initialize suitable layers from FP32 weights and fine-tune the binary-weight architecture. | `streamlit_app/checkpoints/bnn.pt` |
 
@@ -111,9 +116,10 @@ vocabularies are checked against the training split before being reused.
 
 | File/directory | Purpose |
 | --- | --- |
-| `streamlit_app/app.py` | Display separate FP32, INT8, SNN, and BNN input areas. Currently preview submitted text; comments identify where model loading and inference will be added. |
-| `streamlit_app/checkpoints/` | Hold exported model checkpoints. `fp32.pt` exists; checkpoints for the other variants are planned. |
-| `streamlit_app/requirements.txt` | Declare the app's current Streamlit dependency. Model inference dependencies will also be needed when inference is connected. |
+| `streamlit_app/app.py` | Display FP32/INT8 predictions, confidence, probabilities, attention/Q/K/V/FFN heatmaps, and availability messages for SNN/BNN. |
+| `streamlit_app/inference.py` | Cache and validate checkpoints and vocabulary, run CPU inference, and expose tensors without padding. |
+| `streamlit_app/checkpoints/` | Hold FP32 and INT8 checkpoints and INT8 evaluation metrics; SNN/BNN checkpoints are planned. |
+| `streamlit_app/requirements.txt` | Declare Streamlit, PyTorch, Altair, and pandas for inference and visualization. |
 | `streamlit_app/README.md` | Explain installation and how to launch the application. |
 
 The intended training-to-app workflow is:
@@ -128,27 +134,25 @@ User text → same Vocabulary → token IDs → architecture + saved weights
                                              sentiment result
 ```
 
-Training writes the learned weights to disk; Streamlit will load those files
-instead of running training. Loading and prediction are still to be implemented
-in `app.py`. For each model, the app will:
+Training writes the learned weights to disk; Streamlit loads those files for
+FP32 and INT8. For each supported model, the app:
 
 1. Import its architecture and instantiate it with the settings used in training.
 2. Read its checkpoint. FP32 supports
    `torch.load(checkpoint_path, map_location="cpu", weights_only=True)` followed
    by `model.load_state_dict(checkpoint["model_state_dict"])`.
-3. Restore `Vocabulary.load()` from the shared JSON, keeping its mapping paired
-   with the checkpoint. FP32 records a vocabulary SHA-256 checksum that can be
-   checked before inference.
+3. Verifies and restores the shared vocabulary using `load_checkpoint_vocabulary()`.
+   It accepts the existing LF/CRLF byte hashes and new canonical mapping hashes.
 4. Cache the loaded resources using `@st.cache_resource` and call `model.eval()`.
-   Refresh that cache when replacing a checkpoint after retraining.
+   File revisions automatically refresh that cache on the next submission.
 5. Convert the corresponding text field to token IDs, run the model inside
-   `torch.no_grad()`, and display the predicted sentiment. The class order is
-   negative (0), positive (1).
+   `torch.inference_mode()`, and display sentiment and intermediate tensors.
+   Labels come from checkpoint metadata; the committed class order is negative (0), positive (1).
 
 Each checkpoint requires its matching architecture and preprocessing. FP32's
 checkpoint contains `model_state_dict`, the selected epoch's metrics, model and
 training settings, class labels, and vocabulary identification. INT8 loading
-will also need its quantization configuration; SNN will need its neuron and
+restores its quantization configuration; SNN will need its neuron and
 timestep settings plus state reset between inputs; BNN will need its binary
 layer definitions. Their final checkpoint formats will follow their implementations.
 
@@ -165,15 +169,18 @@ python -m pip install -r FP-32/requirements.txt -r streamlit_app/requirements.tx
 python -m data.preprocessing
 
 # Train FP32 and save the best checkpoint. This also prepares the data.
-python FP-32/train.py
+python FP-32/Train.py
 
-# Launch the current text-input application.
+# Optional: regenerate INT8 from FP32 without downloading evaluation data.
+python INT8/Train.py --skip-evaluation
+
+# Launch predictions and visualizations using the committed checkpoints.
 python -m streamlit run streamlit_app/app.py
 ```
 
-The app is available at http://localhost:8501. FP32 training and checkpoint
-saving are implemented; the app currently provides text previews while inference
-integration is planned.
+The app is available at http://localhost:8501. To run only the app with committed
+checkpoints, install `streamlit_app/requirements.txt`; preparing SST-2 or retraining
+is unnecessary. See the app README for offline verification commands.
 
 ## Model architecture and plans
 
