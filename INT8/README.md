@@ -58,6 +58,12 @@ To convert without downloading/evaluating SST-2:
 python INT8/Train.py --skip-evaluation
 ```
 
+Every conversion replaces `logs/int8_efficiency.jsonl`. It records conversion,
+data preparation, evaluation, and export timings, evaluation throughput and
+loss/accuracy, memory, parameter count, and checkpoint/model-state sizes.
+`--skip-evaluation` leaves evaluation metrics unset. Use `--log-file PATH` to
+choose a different replace-on-run file. See [log format and measurement details](../logs/README.md).
+
 ## Streamlit-facing outputs
 
 Normal inference keeps the same FP32 API:

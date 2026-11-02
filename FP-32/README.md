@@ -36,6 +36,20 @@ initialization and batch ordering; the shared data split keeps seed 42 so that
 all variants use the same training vocabulary. Validation runs after every epoch;
 the test split is kept out of training and checkpoint selection.
 
+## Training efficiency log
+
+Every run replaces `logs/fp32_efficiency.jsonl` with its current settings, data/setup
+timings, per-epoch training and validation times, losses, accuracies, throughput,
+process peak memory, and checkpoint size. The final record reports total wall/CPU
+time and the best epoch. Failed or interrupted runs record their status and error.
+Use `--log-file PATH` to override the output file. For example:
+
+```sh
+python FP-32/Train.py --log-file logs/fp32_experiment.jsonl
+```
+
+See [log format and measurement details](../logs/README.md).
+
 | Component | Configuration |
 | --- | --- |
 | Token embedding | 6000 vocabulary entries, 64 features |

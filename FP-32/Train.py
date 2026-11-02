@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import sys
 import tempfile
+import time
 
 import torch
 from torch import nn
@@ -17,9 +18,10 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from data.preprocessing import (
-    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, prepare_data, vocabulary_fingerprint,
+    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, PAD_ID, VOCAB_SIZE, prepare_data, vocabulary_fingerprint,
 )
 from model import EMBED_DIM, FF_DIM, NUM_HEADS, FP32SentimentTransformer
+from training_metrics import EfficiencyLog, model_statistics
 
 
 DEFAULT_CHECKPOINT_PATH = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "fp32.pt"
@@ -88,6 +90,7 @@ def train(
     checkpoint_path=DEFAULT_CHECKPOINT_PATH,
     seed=42,
     device="auto",
+    log_path=None,
 ):
     """Run full training/validation and return the best checkpoint's path."""
     if epochs < 1 or batch_size < 1:
@@ -97,28 +100,47 @@ def train(
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
     device = torch.device(device)
+    with EfficiencyLog(
+        "FP32", "training", device=device, log_path=log_path,
+        settings={"epochs": epochs, "batch_size": batch_size, "learning_rate": learning_rate, "seed": seed},
+        protected_paths=(checkpoint_path, DEFAULT_VOCABULARY_PATH),
+    ) as run:
+        return _train(
+            epochs=epochs, batch_size=batch_size, learning_rate=learning_rate,
+            checkpoint_path=checkpoint_path, seed=seed, device=device, run=run,
+        )
+
+
+def _train(*, epochs, batch_size, learning_rate, checkpoint_path, seed, device, run):
     torch.manual_seed(seed)
 
     # Keep the shared split seed at its default (42); --seed controls model
     # initialization and batch ordering without changing the saved vocabulary.
-    dataset, vocabulary = prepare_data()
-    vocabulary_sha256 = vocabulary_fingerprint(DEFAULT_VOCABULARY_PATH)
-    train_loader = DataLoader(
-        SST2Dataset(dataset["train"], vocabulary),
-        batch_size=batch_size,
-        shuffle=True,
-        generator=torch.Generator().manual_seed(seed),
-    )
-    validation_loader = DataLoader(
-        SST2Dataset(dataset["validation"], vocabulary), batch_size=batch_size
-    )
-
-    model = FP32SentimentTransformer().to(device)
-    loss_function = nn.CrossEntropyLoss()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
+    with run.phase("data_preparation"):
+        dataset, vocabulary = prepare_data()
+        vocabulary_sha256 = vocabulary_fingerprint(DEFAULT_VOCABULARY_PATH)
+        train_loader = DataLoader(
+            SST2Dataset(dataset["train"], vocabulary),
+            batch_size=batch_size,
+            shuffle=True,
+            generator=torch.Generator().manual_seed(seed),
+        )
+        validation_loader = DataLoader(
+            SST2Dataset(dataset["validation"], vocabulary), batch_size=batch_size
+        )
+        training_tokens = int(train_loader.dataset.input_ids.ne(PAD_ID).sum())
+    with run.phase("model_setup"):
+        model = FP32SentimentTransformer().to(device)
+        loss_function = nn.CrossEntropyLoss()
+        optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
+    run.record("model", **model_statistics(model), training_examples=len(train_loader.dataset),
+               validation_examples=len(validation_loader.dataset))
     checkpoint_path = Path(checkpoint_path).resolve()
     best_validation_loss = float("inf")
     best_epoch = 0
+    training_seconds = 0.0
+    validation_seconds = 0.0
+    processed_examples = 0
 
     print(f"Training examples: {len(train_loader.dataset)}", flush=True)
     print(f"Validation examples: {len(validation_loader.dataset)}", flush=True)
@@ -126,24 +148,36 @@ def train(
     print(f"Device: {device} | Checkpoint: {checkpoint_path}", flush=True)
 
     for epoch in range(1, epochs + 1):
-        model.train()  # Re-enable dropout after the previous validation pass.
-        total_loss = 0.0
-        total_examples = 0
-        for input_ids, labels in train_loader:
-            input_ids, labels = input_ids.to(device), labels.to(device)
-            optimizer.zero_grad(set_to_none=True)
-            loss = loss_function(model(input_ids), labels)
-            if not torch.isfinite(loss).item():
-                raise RuntimeError("Training loss is nonfinite; check data and training settings.")
-            loss.backward()
-            optimizer.step()
-            total_loss += loss.item() * labels.size(0)
-            total_examples += labels.size(0)
-
-        training_loss = total_loss / total_examples
-        validation_loss, accuracy = evaluate(model, validation_loader, loss_function, device)
-        if not math.isfinite(validation_loss):
-            raise RuntimeError("Validation loss is nonfinite; the checkpoint was not updated.")
+        epoch_start = time.perf_counter()
+        with run.phase("training", epoch=epoch, examples=len(train_loader.dataset),
+                       batches=len(train_loader), tokens=training_tokens) as training:
+            model.train()  # Re-enable dropout after the previous validation pass.
+            total_loss = 0.0
+            total_examples = 0
+            total_correct = 0
+            for input_ids, labels in train_loader:
+                input_ids, labels = input_ids.to(device), labels.to(device)
+                optimizer.zero_grad(set_to_none=True)
+                logits = model(input_ids)
+                loss = loss_function(logits, labels)
+                if not torch.isfinite(loss).item():
+                    raise RuntimeError("Training loss is nonfinite; check data and training settings.")
+                loss.backward()
+                optimizer.step()
+                total_loss += loss.item() * labels.size(0)
+                total_examples += labels.size(0)
+                total_correct += (logits.argmax(dim=1) == labels).sum().item()
+            training_loss = total_loss / total_examples
+            training.update(loss=training_loss, accuracy=total_correct / total_examples)
+        training_seconds += training["wall_seconds"]
+        processed_examples += total_examples
+        with run.phase("validation", epoch=epoch, examples=len(validation_loader.dataset),
+                       batches=len(validation_loader)) as validation:
+            validation_loss, accuracy = evaluate(model, validation_loader, loss_function, device)
+            if not math.isfinite(validation_loss) or not math.isfinite(accuracy):
+                raise RuntimeError("Validation metrics are nonfinite; the checkpoint was not updated.")
+            validation.update(loss=validation_loss, accuracy=accuracy)
+        validation_seconds += validation["wall_seconds"]
         print(
             f"Epoch {epoch}/{epochs} | Train Loss: {training_loss:.4f} | "
             f"Val Loss: {validation_loss:.4f} | Val Accuracy: {accuracy:.2%}",
@@ -151,6 +185,7 @@ def train(
         )
 
         if validation_loss < best_validation_loss:
+            save_start = time.perf_counter()
             save_checkpoint(
                 checkpoint_path,
                 model,
@@ -183,6 +218,25 @@ def train(
             best_validation_loss = validation_loss
             best_epoch = epoch
             print(f"Saved best checkpoint (epoch {epoch}).", flush=True)
+            run.record("checkpoint_saved", epoch=epoch, path=str(checkpoint_path),
+                       checkpoint_bytes=checkpoint_path.stat().st_size,
+                       wall_seconds=time.perf_counter() - save_start)
+            run.summary["best_validation_accuracy"] = accuracy
+
+        run.record(
+            "epoch", epoch=epoch, wall_seconds=time.perf_counter() - epoch_start,
+            training_loss=training_loss, training_accuracy=training["accuracy"],
+            validation_loss=validation_loss, validation_accuracy=accuracy,
+            training_seconds=training["wall_seconds"], validation_seconds=validation["wall_seconds"],
+            training_examples_per_second=training["examples_per_second"],
+        )
+        run.summary.update(
+            completed_epochs=epoch, best_epoch=best_epoch, best_validation_loss=best_validation_loss,
+            training_seconds=training_seconds, validation_seconds=validation_seconds,
+            training_examples=processed_examples,
+            training_examples_per_second=processed_examples / training_seconds,
+            checkpoint_path=str(checkpoint_path), checkpoint_bytes=checkpoint_path.stat().st_size,
+        )
 
     print(f"Best epoch: {best_epoch} | Validation loss: {best_validation_loss:.4f}", flush=True)
     print(f"Weights saved to: {checkpoint_path}", flush=True)
@@ -197,6 +251,7 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT_PATH)
+    parser.add_argument("--log-file", type=Path, help="Replace this efficiency JSONL file for the run.")
     args = parser.parse_args()
     train(
         epochs=args.epochs,
@@ -205,6 +260,7 @@ def main():
         checkpoint_path=args.checkpoint,
         seed=args.seed,
         device=args.device,
+        log_path=args.log_file,
     )
 
 

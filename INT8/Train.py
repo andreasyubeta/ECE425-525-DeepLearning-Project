@@ -29,6 +29,7 @@ from model import (
     INT8SentimentTransformer,
     build_int8_from_fp32_checkpoint,
 )
+from training_metrics import EfficiencyLog, model_statistics
 
 DEFAULT_FP32_CHECKPOINT = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "fp32.pt"
 DEFAULT_INT8_CHECKPOINT = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "int8.pt"
@@ -94,6 +95,7 @@ def convert(
     metrics_path=DEFAULT_METRICS_PATH,
     batch_size=BATCH_SIZE,
     evaluate_data=True,
+    log_path=None,
 ):
     """Quantize FP32 weights, optionally evaluate SST-2, then export checkpoint."""
     if batch_size < 1:
@@ -102,15 +104,32 @@ def convert(
     fp32_checkpoint = Path(fp32_checkpoint).resolve()
     int8_checkpoint = Path(int8_checkpoint).resolve()
     metrics_path = Path(metrics_path).resolve()
+    with EfficiencyLog(
+        "INT8", "conversion", log_path=log_path,
+        settings={"batch_size": batch_size, "evaluate_data": evaluate_data,
+                  "source_fp32_checkpoint": str(fp32_checkpoint)},
+        protected_paths=(fp32_checkpoint, int8_checkpoint, metrics_path, DEFAULT_VOCABULARY_PATH),
+    ) as run:
+        return _convert(
+            fp32_checkpoint=fp32_checkpoint, int8_checkpoint=int8_checkpoint,
+            metrics_path=metrics_path, batch_size=batch_size, evaluate_data=evaluate_data, run=run,
+        )
+
+
+def _convert(*, fp32_checkpoint, int8_checkpoint, metrics_path, batch_size, evaluate_data, run):
     if not fp32_checkpoint.exists():
         raise FileNotFoundError(
             f"FP32 checkpoint not found at {fp32_checkpoint}. Train FP32 first."
         )
 
-    int8_model, source = build_int8_from_fp32_checkpoint(fp32_checkpoint)
-    if source.get("vocabulary_sha256"):
-        load_checkpoint_vocabulary(source, DEFAULT_VOCABULARY_PATH)
-    vocabulary_sha256 = vocabulary_fingerprint(DEFAULT_VOCABULARY_PATH)
+    with run.phase("conversion") as conversion:
+        int8_model, source = build_int8_from_fp32_checkpoint(fp32_checkpoint)
+        if source.get("vocabulary_sha256"):
+            load_checkpoint_vocabulary(source, DEFAULT_VOCABULARY_PATH)
+        vocabulary_sha256 = vocabulary_fingerprint(DEFAULT_VOCABULARY_PATH)
+        conversion["quantized_engine"] = torch.backends.quantized.engine
+    statistics = model_statistics(int8_model)
+    run.record("model", **statistics, quantized_engine=torch.backends.quantized.engine)
 
     metrics = {
         "validation_loss": None,
@@ -120,18 +139,20 @@ def convert(
     }
 
     if evaluate_data:
-        dataset, vocabulary = prepare_data()
-        loss_function = nn.CrossEntropyLoss()
-        validation_loader = DataLoader(
-            SST2Dataset(dataset["validation"], vocabulary), batch_size=batch_size
-        )
-        test_loader = DataLoader(SST2Dataset(dataset["test"], vocabulary), batch_size=batch_size)
-        metrics["validation_loss"], metrics["validation_accuracy"] = evaluate(
-            int8_model, validation_loader, loss_function
-        )
-        metrics["test_loss"], metrics["test_accuracy"] = evaluate(
-            int8_model, test_loader, loss_function
-        )
+        with run.phase("data_preparation"):
+            dataset, vocabulary = prepare_data()
+            loss_function = nn.CrossEntropyLoss()
+            validation_loader = DataLoader(
+                SST2Dataset(dataset["validation"], vocabulary), batch_size=batch_size
+            )
+            test_loader = DataLoader(SST2Dataset(dataset["test"], vocabulary), batch_size=batch_size)
+        for split, loader in (("validation", validation_loader), ("test", test_loader)):
+            with run.phase(split, examples=len(loader.dataset), batches=len(loader)) as evaluation:
+                loss, accuracy = evaluate(int8_model, loader, loss_function)
+                if not math.isfinite(loss) or not math.isfinite(accuracy):
+                    raise RuntimeError(f"INT8 {split} metrics are nonfinite.")
+                metrics[f"{split}_loss"], metrics[f"{split}_accuracy"] = loss, accuracy
+                evaluation.update(loss=loss, accuracy=accuracy)
 
     fp32_state_bytes = serialized_bytes(source["model_state_dict"])
     int8_state_bytes = serialized_bytes(int8_model.state_dict())
@@ -184,15 +205,21 @@ def convert(
         "int8_state_bytes": int8_state_bytes,
         "state_size_ratio_vs_fp32": size_ratio,
     }
-    save_checkpoint(int8_checkpoint, int8_model, **metadata)
-
-    metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    json_metrics = {
-        key: value
-        for key, value in metadata.items()
-        if key not in {"source_fp32_checkpoint"}
-    }
-    metrics_path.write_text(json.dumps(json_metrics, indent=2) + "\n", encoding="utf-8")
+    with run.phase("export"):
+        save_checkpoint(int8_checkpoint, int8_model, **metadata)
+        metrics_path.parent.mkdir(parents=True, exist_ok=True)
+        json_metrics = {
+            key: value
+            for key, value in metadata.items()
+            if key not in {"source_fp32_checkpoint"}
+        }
+        metrics_path.write_text(json.dumps(json_metrics, indent=2) + "\n", encoding="utf-8")
+    run.summary.update(
+        **metrics, **statistics, conversion_seconds=conversion["wall_seconds"],
+        checkpoint_path=str(int8_checkpoint), checkpoint_bytes=int8_checkpoint.stat().st_size,
+        source_fp32_state_bytes=fp32_state_bytes, int8_state_bytes=int8_state_bytes,
+        state_size_ratio_vs_fp32=size_ratio,
+    )
 
     print(f"Source FP32 checkpoint: {fp32_checkpoint}")
     print(f"INT8 checkpoint: {int8_checkpoint}")
@@ -220,6 +247,7 @@ def parse_args():
     parser.add_argument("--checkpoint", default=DEFAULT_INT8_CHECKPOINT)
     parser.add_argument("--metrics", default=DEFAULT_METRICS_PATH)
     parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--log-file", type=Path, help="Replace this efficiency JSONL file for the run.")
     parser.add_argument(
         "--skip-evaluation",
         action="store_true",
@@ -236,4 +264,5 @@ if __name__ == "__main__":
         metrics_path=args.metrics,
         batch_size=args.batch_size,
         evaluate_data=not args.skip_evaluation,
+        log_path=args.log_file,
     )

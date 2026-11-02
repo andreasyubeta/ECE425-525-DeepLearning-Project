@@ -182,6 +182,14 @@ The app is available at http://localhost:8501. To run only the app with committe
 checkpoints, install `streamlit_app/requirements.txt`; preparing SST-2 or retraining
 is unnecessary. See the app README for offline verification commands.
 
+## Training efficiency logs
+
+FP32 training writes `logs/fp32_efficiency.jsonl`; INT8 conversion writes
+`logs/int8_efficiency.jsonl`. Each run replaces that model's previous log and
+records timing, throughput, memory, loss/accuracy, and checkpoint-size metrics.
+Override the path with `--log-file PATH`. The shared logger also supports SNN/BNN
+when their training loops are implemented. See [logging details](logs/README.md).
+
 ## Model architecture and plans
 
 Using 1 layer, 2 heads, d_model=64, d_ff=128, max_len=32 architecture
