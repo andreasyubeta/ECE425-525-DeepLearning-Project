@@ -52,6 +52,11 @@ available on Python's import path when importing this package from another app.
 
 Keep the exact JSON vocabulary and preprocessing code with the model checkpoints
 trained using them. Reassigning IDs changes which embedding row a token uses.
+New checkpoints store a SHA-256 of the canonical token-to-ID mapping, independent
+of JSON whitespace, ordering, or line endings. `load_checkpoint_vocabulary()`
+verifies it before inference and also accepts older byte hashes with either LF
+or CRLF line endings. The committed FP32 and INT8 checkpoints use the CRLF hash
+of the committed vocabulary; their token IDs are compatible without retraining.
 `data/load_sst2.py` remains available for callers that only need dataset splits.
 
 Run the offline checks with:

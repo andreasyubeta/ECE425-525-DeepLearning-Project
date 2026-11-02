@@ -3,7 +3,6 @@
 # Save the epoch with the lowest validation loss for later Streamlit inference.
 
 import argparse
-import hashlib
 import math
 from pathlib import Path
 import sys
@@ -17,7 +16,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data.preprocessing import DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, prepare_data
+from data.preprocessing import (
+    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, prepare_data, vocabulary_fingerprint,
+)
 from model import EMBED_DIM, FF_DIM, NUM_HEADS, FP32SentimentTransformer
 
 
@@ -101,7 +102,7 @@ def train(
     # Keep the shared split seed at its default (42); --seed controls model
     # initialization and batch ordering without changing the saved vocabulary.
     dataset, vocabulary = prepare_data()
-    vocabulary_sha256 = hashlib.sha256(DEFAULT_VOCABULARY_PATH.read_bytes()).hexdigest()
+    vocabulary_sha256 = vocabulary_fingerprint(DEFAULT_VOCABULARY_PATH)
     train_loader = DataLoader(
         SST2Dataset(dataset["train"], vocabulary),
         batch_size=batch_size,

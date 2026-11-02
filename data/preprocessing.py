@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterable
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -103,6 +104,36 @@ class Vocabulary:
         vocabulary = cls([])
         vocabulary.token_to_id = mapping
         return vocabulary
+
+
+def vocabulary_fingerprint(path: str | Path = DEFAULT_VOCABULARY_PATH) -> str:
+    """Hash token IDs independently of JSON formatting and platform newlines."""
+    vocabulary = Vocabulary.load(path)
+    canonical = json.dumps(
+        vocabulary.token_to_id, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def load_checkpoint_vocabulary(
+    checkpoint: dict, path: str | Path = DEFAULT_VOCABULARY_PATH
+) -> Vocabulary:
+    """Verify the mapping, accepting legacy byte hashes with LF/CRLF newlines."""
+    path = Path(path)
+    vocabulary = Vocabulary.load(path)
+    raw = path.read_bytes()
+    lf = raw.replace(b"\r\n", b"\n")
+    compatible = {vocabulary_fingerprint(path)}
+    compatible.update(
+        hashlib.sha256(value).hexdigest()
+        for value in (raw, lf, lf.replace(b"\n", b"\r\n"))
+    )
+    if checkpoint.get("vocabulary_sha256") not in compatible:
+        raise ValueError(
+            "Checkpoint vocabulary does not match data/vocabulary.json. "
+            "Restore the vocabulary used to train this checkpoint."
+        )
+    return vocabulary
 
 
 def prepare_data(

@@ -3,7 +3,6 @@
 # and writes a checkpoint that can be restored for inference without SST-2 access.
 
 import contextlib
-import hashlib
 import io
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +11,7 @@ from unittest.mock import patch
 
 import torch
 
-from data.preprocessing import Vocabulary
+from data.preprocessing import Vocabulary, vocabulary_fingerprint
 from model import FP32SentimentTransformer
 import train
 
@@ -55,7 +54,7 @@ class TrainingTests(unittest.TestCase):
             self.assertEqual(checkpoint["validation_loss"], 0.4)
             self.assertEqual(
                 checkpoint["vocabulary_sha256"],
-                hashlib.sha256(vocabulary_path.read_bytes()).hexdigest(),
+                vocabulary_fingerprint(vocabulary_path),
             )
             self.assertEqual(list(checkpoint_path.parent.iterdir()), [checkpoint_path])
 

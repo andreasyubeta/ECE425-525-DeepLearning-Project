@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 from io import BytesIO
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -19,7 +18,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from data.preprocessing import DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, prepare_data
+from data.preprocessing import (
+    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, prepare_data,
+    vocabulary_fingerprint, load_checkpoint_vocabulary,
+)
 from model import (
     EMBED_DIM,
     FF_DIM,
@@ -106,10 +108,9 @@ def convert(
         )
 
     int8_model, source = build_int8_from_fp32_checkpoint(fp32_checkpoint)
-    vocabulary_sha256 = hashlib.sha256(DEFAULT_VOCABULARY_PATH.read_bytes()).hexdigest()
-    source_vocab_sha = source.get("vocabulary_sha256")
-    if source_vocab_sha and source_vocab_sha != vocabulary_sha256:
-        raise ValueError("FP32 checkpoint and data/vocabulary.json do not match.")
+    if source.get("vocabulary_sha256"):
+        load_checkpoint_vocabulary(source, DEFAULT_VOCABULARY_PATH)
+    vocabulary_sha256 = vocabulary_fingerprint(DEFAULT_VOCABULARY_PATH)
 
     metrics = {
         "validation_loss": None,
