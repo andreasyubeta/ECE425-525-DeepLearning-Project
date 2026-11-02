@@ -7,14 +7,20 @@ Document the FP32 architecture, training command, checkpoint format, and checks.
 Run from the repository root:
 
 ```sh
-python3 -m pip install -r FP-32/requirements.txt
-python3 FP-32/train.py
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r FP-32/requirements.txt
+python FP-32/Train.py
 ```
+
+If `.venv` already exists, activate it and install the training requirements
+before running the trainer. The Streamlit requirements alone do not install
+`datasets`, which FP32 training needs to load SST-2.
 
 Run the behavior checks with `python3 -m unittest discover -s FP-32 -v`.
 
 `model.py` defines the architecture. Importing it does not load data or run
-training. `train.py` prepares the shared SST-2 splits and JSON vocabulary, trains
+training. `Train.py` prepares the shared SST-2 splits and JSON vocabulary, trains
 for five epochs with AdamW (batch size 64, learning rate 0.0003), and saves the
 epoch with the lowest validation loss to `streamlit_app/checkpoints/fp32.pt`.
 The default output path is independent of the terminal's working directory.
@@ -22,7 +28,7 @@ The default output path is independent of the terminal's working directory.
 Training uses CUDA when available and CPU otherwise. You can override settings:
 
 ```sh
-python3 FP-32/train.py --epochs 10 --batch-size 64 --learning-rate 0.0003 --device cpu
+python FP-32/Train.py --epochs 10 --batch-size 64 --learning-rate 0.0003 --device cpu
 ```
 
 `--checkpoint PATH` changes the output location. `--seed` controls model
@@ -79,10 +85,10 @@ for saving a checkpoint. The code comments explain each of these at its use site
 
 The shared [`data/preprocessing.py`](../data/README.md) pipeline loads SST-2,
 splits it, builds a training-only vocabulary, and saves it to
-`data/vocabulary.json`. `train.py` uses this pipeline automatically:
+`data/vocabulary.json`. `Train.py` uses this pipeline automatically:
 
 ```sh
-python3 FP-32/train.py
+python FP-32/Train.py
 ```
 
 To prepare the data without training, run `python3 -m data.preprocessing` from

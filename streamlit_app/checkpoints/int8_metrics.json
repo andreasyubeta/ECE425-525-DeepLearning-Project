@@ -1,8 +1,8 @@
 {
-  "validation_loss": 0.4080843210220337,
-  "validation_accuracy": 0.8106904231625836,
-  "test_loss": 0.4552903213632216,
-  "test_accuracy": 0.7821100917431193,
+  "validation_loss": null,
+  "validation_accuracy": null,
+  "test_loss": null,
+  "test_accuracy": null,
   "model_config": {
     "vocab_size": 6000,
     "max_length": 32,
@@ -40,10 +40,10 @@
     "positive"
   ],
   "vocabulary_path": "data/vocabulary.json",
-  "vocabulary_sha256": "0511b60c8712bd9a6ddd582c3c81e950e4ee15021bcf5e48a1b276b06b31c48d",
+  "vocabulary_sha256": "029e5391fd598c7a61d0b7e8fbe381254159be75a037ce645f5d9f18cd8e6c33",
   "source_fp32_epoch": 5,
   "source_fp32_validation_accuracy": 0.8103934669636229,
   "source_fp32_state_bytes": 1683699,
-  "int8_state_bytes": 1591421,
-  "state_size_ratio_vs_fp32": 0.945193291675056
+  "int8_state_bytes": 1591229,
+  "state_size_ratio_vs_fp32": 0.9450792570405993
 }
