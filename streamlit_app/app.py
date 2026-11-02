@@ -69,14 +69,26 @@ def show_view(view, head, result):
 
 
     if view == "Prediction":
-        #Run the model, softmax the logits into neg or positive
-        #probabilities, and then replace the dashes below with the predicted class
-        #and its probability
-
+        labels = result["class_labels"]
         left_column, right_column = st.columns(2)
-        left_column.metric("Prediction", "--")
-        right_column.metric("Confidence", "--")
-        st.info("Prediction and confidence appear once a model is connected")
+        left_column.metric("Prediction", labels[result["prediction"]].capitalize())
+        right_column.metric("Confidence", f"{result['confidence']:.1%}")
+        st.dataframe(
+            pd.DataFrame({
+                "Class": [label.capitalize() for label in labels],
+                "Probability": [f"{float(value):.1%}" for value in result["probabilities"]],
+            }),
+            hide_index=True,
+        )
+        if result["metrics"]:
+            with st.expander("Saved evaluation metrics"):
+                for key, value in result["metrics"].items():
+                    label = {
+                        "validation_accuracy": "Validation accuracy",
+                        "test_accuracy": "Test accuracy",
+                        "state_size_ratio_vs_fp32": "Serialized state size relative to FP32",
+                    }[key]
+                    st.write(f"{label}: {value:.2%}")
 
 
     elif view == "Attention scores":

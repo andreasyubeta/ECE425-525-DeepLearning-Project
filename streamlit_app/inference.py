@@ -107,4 +107,9 @@ def run_inference(model_name: str, text: str) -> dict:
         "prediction": int(prediction.item()),
         "confidence": float(confidence.item()),
         "class_labels": tuple(loaded.metadata["class_labels"]),
+        "metrics": {
+            key: loaded.metadata[key]
+            for key in ("validation_accuracy", "test_accuracy", "state_size_ratio_vs_fp32")
+            if loaded.metadata.get(key) is not None
+        },
     }
