@@ -12,7 +12,7 @@ import tempfile
 
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -29,24 +29,13 @@ from model import (
     INT8SentimentTransformer,
     build_int8_from_fp32_checkpoint,
 )
+from training_data import SST2Dataset
 from training_metrics import EfficiencyLog, model_statistics
 
 DEFAULT_FP32_CHECKPOINT = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "fp32.pt"
 DEFAULT_INT8_CHECKPOINT = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "int8.pt"
 DEFAULT_METRICS_PATH = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "int8_metrics.json"
 BATCH_SIZE = 64
-
-
-class SST2Dataset(Dataset):
-    def __init__(self, split, vocabulary):
-        self.input_ids = vocabulary.batch_encode(split["sentence"])
-        self.labels = torch.tensor(split["label"], dtype=torch.long)
-
-    def __len__(self):
-        return len(self.labels)
-
-    def __getitem__(self, index):
-        return self.input_ids[index], self.labels[index]
 
 
 def evaluate(model, data_loader, loss_function):

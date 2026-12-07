@@ -13,6 +13,7 @@ from torch import Tensor, nn
 from data.preprocessing import MAX_LENGTH, PAD_ID, VOCAB_SIZE
 
 CURRENT_GAIN = 0.65
+NORM_EPS = 0.02
 RESIDUAL_GAIN = 0.5
 MAX_TIMESTEPS = 16
 
@@ -40,7 +41,7 @@ class ModelConfig:
     num_heads: int = 4
     ff_dim: int = 128
     num_layers: int = 2
-    surrogate_slope: float = 10.0
+    surrogate_slope: float = 3.0
     neurons: NeuronSettings = NeuronSettings()
 
     def __post_init__(self):
@@ -128,9 +129,9 @@ class SpikingSelfAttention(nn.Module):
         self.heads = config.num_heads
         self.head_dim = dim // self.heads
         self.qkv = nn.Linear(dim, 3 * dim, bias=False)
-        self.projection_norms = nn.ModuleList(nn.LayerNorm(dim) for _ in range(3))
+        self.projection_norms = nn.ModuleList(nn.LayerNorm(dim, eps=NORM_EPS) for _ in range(3))
         self.qkv_neurons = nn.ModuleList(make_lif(config) for _ in range(3))
-        self.attention_norm = nn.LayerNorm(dim)
+        self.attention_norm = nn.LayerNorm(dim, eps=NORM_EPS)
         self.attention_neuron = make_lif(config)
         self.output = nn.Linear(dim, dim, bias=False)
 
@@ -159,13 +160,13 @@ class SpikingEncoderBlock(nn.Module):
         super().__init__()
         dim = config.embed_dim
         self.attention = SpikingSelfAttention(config)
-        self.attention_norm = nn.LayerNorm(dim)
+        self.attention_norm = nn.LayerNorm(dim, eps=NORM_EPS)
         self.attention_neuron = make_lif(config)
         self.ffn_up = nn.Linear(dim, config.ff_dim, bias=False)
-        self.ffn_hidden_norm = nn.LayerNorm(config.ff_dim)
+        self.ffn_hidden_norm = nn.LayerNorm(config.ff_dim, eps=NORM_EPS)
         self.ffn_hidden_neuron = make_lif(config)
         self.ffn_down = nn.Linear(config.ff_dim, dim, bias=False)
-        self.ffn_out_norm = nn.LayerNorm(dim)
+        self.ffn_out_norm = nn.LayerNorm(dim, eps=NORM_EPS)
         self.ffn_out_neuron = make_lif(config)
 
     def forward(self, spikes, mask, token_count, name, activity):
@@ -190,11 +191,15 @@ class SNNSentimentTransformer(nn.Module):
         self.neuron_settings = config.neurons
         self.token_embedding = nn.Embedding(config.vocab_size, config.embed_dim, padding_idx=PAD_ID)
         self.position_embedding = nn.Embedding(config.max_length, config.embed_dim)
-        nn.init.normal_(self.position_embedding.weight, std=0.1)
-        self.input_norm = nn.LayerNorm(config.embed_dim)
+        nn.init.normal_(self.token_embedding.weight, std=0.06)
+        nn.init.zeros_(self.token_embedding.weight[PAD_ID].detach())
+        nn.init.normal_(self.position_embedding.weight, std=0.005)
+        # Spread the bias currents so features begin integrating at different
+        # distances from the firing threshold.
+        self.input_bias = nn.Parameter(torch.linspace(0.05, 0.9, config.embed_dim))
         self.input_neuron = make_lif(config)
         self.blocks = nn.ModuleList(SpikingEncoderBlock(config) for _ in range(config.num_layers))
-        self.classifier = nn.Linear(config.embed_dim, 2)
+        self.classifier = nn.Linear(2 * config.embed_dim, 2)
 
     def configure_neurons(self, settings: NeuronSettings) -> None:
         """Update only snnTorch configuration buffers, outside any active forward."""
@@ -225,16 +230,20 @@ class SNNSentimentTransformer(nn.Module):
         token_count = mask.sum(dim=1, keepdim=True).clamp_min(1).to(self.token_embedding.weight.dtype)
         positions = torch.arange(input_ids.shape[1], device=input_ids.device)
         embedding = self.token_embedding(input_ids) + self.position_embedding(positions)
-        current = CURRENT_GAIN * self.input_norm(embedding)
+        current = embedding + self.input_bias
         pooled = []
         try:
             for _ in range(self.neuron_settings.timesteps):
-                spikes = emit(self.input_neuron, current, mask, "Input encoder", activity)
+                input_spikes = emit(self.input_neuron, current, mask, "Input encoder", activity)
+                spikes = input_spikes
                 for index, block in enumerate(self.blocks, 1):
                     spikes = block(spikes, mask, token_count, f"Layer {index}", activity)
                 if activity is not None:
                     activity.record("Final representation", spikes)
-                pooled.append(spikes.sum(dim=1) / token_count.squeeze(1))
+                # Give the readout a direct path to lexical spikes alongside the
+                # contextual spikes, and pool both branches over valid tokens.
+                counts = torch.cat((spikes.sum(dim=1), input_spikes.sum(dim=1)), dim=-1)
+                pooled.append(counts / token_count.squeeze(1))
 
             history = torch.stack(pooled)
             if activity is not None and activity.detailed:

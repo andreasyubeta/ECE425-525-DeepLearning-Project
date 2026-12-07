@@ -6,12 +6,11 @@ import argparse
 import math
 from pathlib import Path
 import sys
-import tempfile
 import time
 
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, Dataset
+from torch.utils.data import DataLoader
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 if str(PROJECT_ROOT) not in sys.path:
@@ -21,6 +20,7 @@ from data.preprocessing import (
     DEFAULT_VOCABULARY_PATH, MAX_LENGTH, PAD_ID, VOCAB_SIZE, prepare_data, vocabulary_fingerprint,
 )
 from model import EMBED_DIM, FF_DIM, NUM_HEADS, FP32SentimentTransformer
+from training_data import SST2Dataset, save_checkpoint
 from training_metrics import EfficiencyLog, model_statistics
 
 
@@ -28,20 +28,6 @@ DEFAULT_CHECKPOINT_PATH = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "fp32
 BATCH_SIZE = 64
 NUM_EPOCHS = 5
 LEARNING_RATE = 3e-4
-
-
-class SST2Dataset(Dataset):
-    """Encode each split once, then supply integer IDs and labels in batches."""
-
-    def __init__(self, split, vocabulary):
-        self.input_ids = vocabulary.batch_encode(split["sentence"])
-        self.labels = torch.tensor(split["label"], dtype=torch.long)
-
-    def __len__(self):
-        return len(self.labels)
-
-    def __getitem__(self, index):
-        return self.input_ids[index], self.labels[index]
 
 
 def evaluate(model, data_loader, loss_function, device):
@@ -60,26 +46,6 @@ def evaluate(model, data_loader, loss_function, device):
     if not total_examples:
         raise ValueError("Evaluation requires a nonempty dataset.")
     return total_loss / total_examples, total_correct / total_examples
-
-
-def save_checkpoint(path, model, **metadata):
-    """Save portable CPU weights, replacing the previous checkpoint atomically."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    checkpoint = {
-        "model_state_dict": {
-            name: tensor.detach().cpu() for name, tensor in model.state_dict().items()
-        },
-        **metadata,
-    }
-    # A partial write must not destroy the previous best epoch's checkpoint.
-    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as temporary:
-        temporary_path = Path(temporary.name)
-    try:
-        torch.save(checkpoint, temporary_path)
-        temporary_path.replace(path)
-    finally:
-        temporary_path.unlink(missing_ok=True)
 
 
 def train(
