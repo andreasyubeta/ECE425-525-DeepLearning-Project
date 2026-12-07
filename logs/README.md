@@ -6,7 +6,7 @@ Training and conversion automatically write metrics relative to the repository:
 | --- | --- | --- |
 | FP32 | `logs/fp32_efficiency.jsonl` | Training, including each epoch and validation |
 | INT8 | `logs/int8_efficiency.jsonl` | Conversion from FP32, optional validation/test evaluation, and export |
-| SNN | `logs/snn_efficiency.jsonl` | Reserved for its future training loop |
+| SNN | `logs/snn_efficiency.jsonl` | Training, including per-stage firing rates and sparsity |
 | BNN | `logs/bnn_efficiency.jsonl` | Reserved for its future training loop |
 
 Each actual run **replaces that model's previous file**, including when a run
@@ -17,6 +17,7 @@ Generated JSONL files are ignored by Git; this README is tracked.
 ```bash
 python3 FP-32/Train.py
 python3 INT8/Train.py
+python3 -m SNN.Train
 
 # Optional: choose a different file, also replaced on every run.
 python3 FP-32/Train.py --log-file logs/fp32_experiment.jsonl
@@ -39,6 +40,8 @@ Every line is a JSON object with a UTC timestamp, model, operation, and event:
   tokens/second. Data preparation and model setup are timed separately.
 - `epoch` (FP32): training and validation loss/accuracy, separate training/validation
   times, epoch elapsed time including checkpoint export when selected, and training throughput.
+- `epoch` (SNN): classification loss, accuracy, firing rates, and spike counts for
+  training and validation. Overall firing and spike counts count the final block output once.
 - `checkpoint_saved` (FP32): selected epoch, export time, path, and file size in bytes.
 - `run_finished`: status (`completed`, `failed`, or `interrupted`), total wall/CPU
   time, process peak memory, and available run summaries. Failures include their
@@ -64,20 +67,6 @@ not be interpreted as directly comparable training speed against FP32 epochs.
 Skipping evaluation leaves its loss/accuracy values `null` and creates no
 evaluation timing records.
 
-## Future SNN/BNN trainers
-
-SNN and BNN currently have no training entry points, so no measurements are generated
-for them yet. Wrap their eventual training loops using `training_metrics.EfficiencyLog`
-with model name `SNN` or `BNN`. The same per-model filename and replacement policy apply:
-
-```python
-from training_metrics import EfficiencyLog
-
-with EfficiencyLog("SNN", "training", device=device, settings={"epochs": epochs}) as run:
-    for epoch in range(1, epochs + 1):
-        with run.phase("training", epoch=epoch, examples=len(loader.dataset), batches=len(loader)) as metrics:
-            loss, accuracy = train_one_epoch(model, loader)
-            metrics.update(loss=loss, accuracy=accuracy)
-```
+The BNN training file is reserved for a future entry point using the shared logger.
 
 Run the shared logger checks with `python3 -m unittest test_training_metrics -v`.

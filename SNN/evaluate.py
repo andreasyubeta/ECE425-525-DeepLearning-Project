@@ -41,18 +41,28 @@ def single_text_latency(model, examples, device):
 
 
 def evaluate_fp32(model, loader, device):
-    """Evaluate the conventional reference on the same batches without activation telemetry."""
+    """Evaluate the reference and count zero ReLU activations on valid tokens."""
     criterion = nn.CrossEntropyLoss(reduction="sum")
-    loss = correct = seen = 0
+    loss = correct = seen = relu_zeros = relu_opportunities = 0
     model.eval()
     with torch.inference_mode():
         for ids, labels in loader:
-            logits = model(ids.to(device))
-            labels = labels.to(device)
+            ids, labels = ids.to(device), labels.to(device)
+            outputs = model.forward_with_intermediates(ids)
+            logits = outputs["logits"]
+            hidden = outputs["ffn_hidden"]
+            valid = ids.ne(PAD_ID).unsqueeze(-1)
+            relu_zeros += int((hidden.eq(0) & valid).sum())
+            relu_opportunities += int(valid.sum()) * hidden.shape[-1]
             loss += float(criterion(logits, labels))
             correct += int(logits.argmax(-1).eq(labels).sum())
             seen += labels.numel()
-    return {"loss": loss / seen, "accuracy": correct / seen, "examples": seen}
+    return {
+        "loss": loss / seen,
+        "accuracy": correct / seen,
+        "examples": seen,
+        "ffn_relu_zero_fraction": relu_zeros / relu_opportunities,
+    }
 
 
 def evaluate_checkpoint(
