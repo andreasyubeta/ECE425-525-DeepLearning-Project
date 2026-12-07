@@ -61,7 +61,7 @@ class CheckpointLoadingTests(unittest.TestCase):
             with self.assertRaises(FileNotFoundError):
                 load_model("FP32", checkpoint_path=Path(directory) / "missing.pt")
         with self.assertRaisesRegex(ValueError, "not available"):
-            load_model("SNN")
+            load_model("BNN")
 
     def test_submitted_inference_matches_direct_model_calls(self):
         for name in ("FP32", "INT8"):

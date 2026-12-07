@@ -1,10 +1,12 @@
 """Checkpoint loading and shared preprocessing for the Streamlit interface."""
 
+from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 import importlib.util
 from pathlib import Path
 import sys
+import time
 from typing import Any
 
 import streamlit as st
@@ -19,7 +21,7 @@ from data.preprocessing import (
 )
 
 CHECKPOINT_DIRECTORY = Path(__file__).resolve().parent / "checkpoints"
-SUPPORTED_MODELS = ("FP32", "INT8")
+SUPPORTED_MODELS = ("FP32", "INT8", "SNN")
 
 
 @dataclass
@@ -61,6 +63,11 @@ def validate_metadata(metadata: dict) -> None:
 
 @st.cache_resource(show_spinner="Loading sentiment model…")
 def _load_cached(model_name, checkpoint_path, checkpoint_revision, vocabulary_path, vocabulary_revision):
+    if model_name == "SNN":
+        from SNN.checkpoint import load_checkpoint
+
+        model, vocabulary, metadata = load_checkpoint(checkpoint_path, vocabulary_path)
+        return LoadedModel(model=model, vocabulary=vocabulary, metadata=metadata)
     module = model_module(model_name)
     if model_name == "INT8":
         model, metadata = module.load_int8_checkpoint(checkpoint_path)
@@ -93,9 +100,11 @@ def load_model(model_name, checkpoint_path=None, vocabulary_path=DEFAULT_VOCABUL
     )
 
 
-def run_inference(model_name: str, text: str) -> dict:
+def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=None) -> dict:
     """Encode with the training vocabulary and return detached prediction data."""
-    loaded = load_model(model_name)
+    if model_name == "SNN":
+        return run_snn_inference(load_model(model_name, checkpoint_path), text, settings)
+    loaded = load_model(model_name) if checkpoint_path is None else load_model(model_name, checkpoint_path)
     input_ids = loaded.vocabulary.batch_encode([text])
     tokens = loaded.vocabulary.tokenize(text)
     displayed_tokens = tokens[:MAX_LENGTH] or ["<unk>"]
@@ -122,4 +131,43 @@ def run_inference(model_name: str, text: str) -> dict:
             for key in ("validation_accuracy", "test_accuracy", "state_size_ratio_vs_fp32")
             if loaded.metadata.get(key) is not None
         },
+    }
+
+
+def run_snn_inference(loaded: LoadedModel, text: str, settings=None) -> dict:
+    """Run an instrumented forward on a private copy of a cached, trained SNN."""
+    model = deepcopy(loaded.model)
+    model.configure_neurons(settings or model.config.neurons)
+    length = model.config.max_length
+    vocabulary = loaded.vocabulary
+    tokens = vocabulary.tokenize(text)
+    displayed = tokens[:length] or ["<unk>"]
+    ids = vocabulary.batch_encode([text])[:, :len(displayed)].contiguous()
+    with torch.inference_mode():
+        start = time.perf_counter()
+        output = model.forward_with_intermediates(ids)
+        latency_ms = (time.perf_counter() - start) * 1_000
+    logits = output["logits"][0]
+    probabilities = logits.softmax(dim=-1)
+    confidence, prediction = probabilities.max(dim=-1)
+    return {
+        "logits": logits,
+        "probabilities": probabilities,
+        "class_labels": tuple(loaded.metadata["class_labels"]),
+        "confidence": float(confidence),
+        "prediction": int(prediction),
+        "token_labels": [f"{index}: {token}" for index, token in enumerate(displayed, 1)],
+        "token_ids": ids[0].tolist(),
+        "truncated": len(tokens) > length,
+        "max_length": length,
+        "latency_ms": latency_ms,
+        "parameter_count": sum(parameter.numel() for parameter in model.parameters()),
+        "trained_settings": model.config.neurons,
+        "settings": model.neuron_settings,
+        "spikes": {name: tensor[:, 0] for name, tensor in output["spikes"].items()},
+        "membranes": {name: tensor[:, 0] for name, tensor in output["membranes"].items()},
+        "attention": {name: tensor[:, 0] for name, tensor in output["attention"].items()},
+        "stage_activity": output["stage_activity"],
+        "spikes_per_timestep": output["spikes_per_timestep"],
+        "temporal_probabilities": output["temporal_logits"][:, 0].softmax(dim=-1),
     }

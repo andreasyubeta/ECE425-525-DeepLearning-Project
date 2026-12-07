@@ -1,6 +1,7 @@
 """Streamlit integration checks against the real FP32 and INT8 checkpoints."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -57,12 +58,13 @@ class StreamlitAppTests(unittest.TestCase):
         self.assertEqual(app.session_state["inference_results"], {})
 
     def test_unimplemented_models_show_availability_without_inference(self):
-        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
-        app.text_area(key="snn_text").set_value("A good movie")
-        app.text_area(key="bnn_text").set_value("A bad movie")
-        with patch("streamlit_app.inference.run_inference") as inference:
-            app.button[0].click().run()
-            inference.assert_not_called()
+        with TemporaryDirectory() as directory, patch("streamlit_app.inference.CHECKPOINT_DIRECTORY", Path(directory)):
+            app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+            app.text_area(key="snn_text").set_value("A good movie")
+            app.text_area(key="bnn_text").set_value("A bad movie")
+            with patch("streamlit_app.inference.run_inference") as inference:
+                app.button[0].click().run()
+                inference.assert_not_called()
         self.assertFalse(app.exception)
         self.assertEqual(len(app.info), 2)
         self.assertFalse(app.metric)
