@@ -83,6 +83,8 @@ def show_view(view, head, result):
                         "validation_accuracy": "Validation accuracy",
                         "test_accuracy": "Test accuracy",
                         "state_size_ratio_vs_fp32": "Serialized state size relative to FP32",
+                        "estimated_deployment_size_ratio_vs_fp32": "Estimated deployment parameter size relative to FP32",
+                        "binary_weight_fraction": "Fraction of trainable parameters stored as binary at deployment",
                     }[key]
                     st.write(f"{label}: {value:.2%}")
 
@@ -128,7 +130,7 @@ with st.sidebar:
                             help = "The firing threshold for the spiking neurons")
 
 st.title("Transformer Explorer")
-st.write("Enter text and submit it to explore sentiment predictions. FP32 and INT8 are available.")
+st.write("Enter text and submit it to compare FP32, INT8, and BNN sentiment behavior.")
 
 with st.form("text_input_form"):
     columns = st.columns(2)

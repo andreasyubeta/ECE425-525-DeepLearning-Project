@@ -56,15 +56,14 @@ class StreamlitAppTests(unittest.TestCase):
         self.assertFalse(app.metric)
         self.assertEqual(app.session_state["inference_results"], {})
 
-    def test_unimplemented_models_show_availability_without_inference(self):
+    def test_unimplemented_snn_shows_availability_without_inference(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
         app.text_area(key="snn_text").set_value("A good movie")
-        app.text_area(key="bnn_text").set_value("A bad movie")
         with patch("streamlit_app.inference.run_inference") as inference:
             app.button[0].click().run()
             inference.assert_not_called()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.info), 2)
+        self.assertEqual(len(app.info), 1)
         self.assertFalse(app.metric)
 
     def test_failed_checkpoint_does_not_block_other_model(self):

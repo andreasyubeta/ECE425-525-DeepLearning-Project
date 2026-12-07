@@ -1,0 +1,291 @@
+"""Fine-tune the binary-Q/K/V transformer from the trained FP32 checkpoint."""
+
+from __future__ import annotations
+
+import argparse
+from io import BytesIO
+import json
+import math
+from pathlib import Path
+import sys
+import tempfile
+
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, Dataset
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from data.preprocessing import (
+    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, prepare_data,
+    vocabulary_fingerprint, load_checkpoint_vocabulary,
+)
+from model import (
+    BINARY_LAYER_NAMES, EMBED_DIM, FF_DIM, NUM_HEADS, STE_CLIP_VALUE,
+    BNNSentimentTransformer, build_bnn_from_fp32_checkpoint,
+)
+
+DEFAULT_FP32_CHECKPOINT = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "fp32.pt"
+DEFAULT_BNN_CHECKPOINT = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "bnn.pt"
+DEFAULT_METRICS_PATH = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "bnn_metrics.json"
+BATCH_SIZE = 64
+NUM_EPOCHS = 5
+LEARNING_RATE = 1e-4
+
+
+class SST2Dataset(Dataset):
+    def __init__(self, split, vocabulary):
+        self.input_ids = vocabulary.batch_encode(split["sentence"])
+        self.labels = torch.tensor(split["label"], dtype=torch.long)
+
+    def __len__(self):
+        return len(self.labels)
+
+    def __getitem__(self, index):
+        return self.input_ids[index], self.labels[index]
+
+
+def evaluate(model, data_loader, loss_function, device):
+    model.eval()
+    total_loss = 0.0
+    total_correct = 0
+    total_examples = 0
+    with torch.no_grad():
+        for input_ids, labels in data_loader:
+            input_ids, labels = input_ids.to(device), labels.to(device)
+            logits = model(input_ids)
+            total_loss += loss_function(logits, labels).item() * labels.size(0)
+            total_correct += (logits.argmax(dim=1) == labels).sum().item()
+            total_examples += labels.size(0)
+    if not total_examples:
+        raise ValueError("Evaluation requires a nonempty dataset.")
+    return total_loss / total_examples, total_correct / total_examples
+
+
+def serialized_bytes(value) -> int:
+    buffer = BytesIO()
+    torch.save(value, buffer)
+    return buffer.tell()
+
+
+def deployment_memory_estimate(model: BNNSentimentTransformer) -> dict[str, int | float]:
+    """Estimate raw deployment bytes: Q/K/V weights at 1 bit, everything else FP32."""
+    binary_parameter_names = {f"{name}.weight" for name in BINARY_LAYER_NAMES}
+    total_params = 0
+    binary_weight_count = 0
+    nonbinary_count = 0
+    for name, parameter in model.named_parameters():
+        count = parameter.numel()
+        total_params += count
+        if name in binary_parameter_names:
+            binary_weight_count += count
+        else:
+            nonbinary_count += count
+    fp32_reference_bytes = total_params * 4
+    binary_weight_bytes = math.ceil(binary_weight_count / 8)
+    estimated_deployment_bytes = nonbinary_count * 4 + binary_weight_bytes
+    return {
+        "parameter_count": total_params,
+        "binary_weight_count": binary_weight_count,
+        "binary_weight_fraction": binary_weight_count / total_params,
+        "fp32_raw_parameter_bytes": fp32_reference_bytes,
+        "binary_qkv_theoretical_bytes": binary_weight_bytes,
+        "estimated_deployment_bytes": estimated_deployment_bytes,
+        "estimated_deployment_size_ratio_vs_fp32": estimated_deployment_bytes / fp32_reference_bytes,
+    }
+
+
+def save_checkpoint(path, model, **metadata):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    checkpoint = {
+        "model_state_dict": {name: tensor.detach().cpu() for name, tensor in model.state_dict().items()},
+        **metadata,
+    }
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as temporary:
+        temporary_path = Path(temporary.name)
+    try:
+        torch.save(checkpoint, temporary_path)
+        temporary_path.replace(path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def train(
+    *,
+    fp32_checkpoint=DEFAULT_FP32_CHECKPOINT,
+    bnn_checkpoint=DEFAULT_BNN_CHECKPOINT,
+    metrics_path=DEFAULT_METRICS_PATH,
+    epochs=NUM_EPOCHS,
+    batch_size=BATCH_SIZE,
+    learning_rate=LEARNING_RATE,
+    seed=42,
+    device="auto",
+):
+    if epochs < 1 or batch_size < 1:
+        raise ValueError("epochs and batch_size must be positive integers.")
+    if not math.isfinite(learning_rate) or learning_rate <= 0:
+        raise ValueError("learning_rate must be finite and positive.")
+    fp32_checkpoint = Path(fp32_checkpoint).resolve()
+    if not fp32_checkpoint.exists():
+        raise FileNotFoundError(f"FP32 checkpoint not found at {fp32_checkpoint}. Train FP32 first.")
+    if device == "auto":
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = torch.device(device)
+    torch.manual_seed(seed)
+
+    model, source = build_bnn_from_fp32_checkpoint(fp32_checkpoint)
+    if source.get("vocabulary_sha256"):
+        load_checkpoint_vocabulary(source, DEFAULT_VOCABULARY_PATH)
+    dataset, vocabulary = prepare_data()
+    vocabulary_sha256 = vocabulary_fingerprint(DEFAULT_VOCABULARY_PATH)
+
+    train_loader = DataLoader(
+        SST2Dataset(dataset["train"], vocabulary), batch_size=batch_size, shuffle=True,
+        generator=torch.Generator().manual_seed(seed),
+    )
+    validation_loader = DataLoader(SST2Dataset(dataset["validation"], vocabulary), batch_size=batch_size)
+    test_loader = DataLoader(SST2Dataset(dataset["test"], vocabulary), batch_size=batch_size)
+
+    model = model.to(device)
+    loss_function = nn.CrossEntropyLoss()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
+    bnn_checkpoint = Path(bnn_checkpoint).resolve()
+    metrics_path = Path(metrics_path).resolve()
+
+    best_validation_loss = float("inf")
+    best_metadata = None
+    print(f"Training examples: {len(train_loader.dataset)}", flush=True)
+    print(f"Validation examples: {len(validation_loader.dataset)}", flush=True)
+    print(f"Device: {device} | BNN checkpoint: {bnn_checkpoint}", flush=True)
+
+    for epoch in range(1, epochs + 1):
+        model.train()
+        total_loss = 0.0
+        total_examples = 0
+        for input_ids, labels in train_loader:
+            input_ids, labels = input_ids.to(device), labels.to(device)
+            optimizer.zero_grad(set_to_none=True)
+            logits = model(input_ids)
+            loss = loss_function(logits, labels)
+            loss.backward()
+            optimizer.step()
+            model.clamp_binary_parameters_()
+            total_loss += loss.item() * labels.size(0)
+            total_examples += labels.size(0)
+
+        train_loss = total_loss / total_examples
+        validation_loss, validation_accuracy = evaluate(model, validation_loader, loss_function, device)
+        print(
+            f"Epoch {epoch}/{epochs} | Train Loss: {train_loss:.4f} | "
+            f"Val Loss: {validation_loss:.4f} | Val Accuracy: {validation_accuracy:.2%}",
+            flush=True,
+        )
+
+        if validation_loss < best_validation_loss:
+            best_validation_loss = validation_loss
+            memory = deployment_memory_estimate(model)
+            training_state_bytes = serialized_bytes(model.state_dict())
+            source_state_bytes = serialized_bytes(source["model_state_dict"])
+            metadata = {
+                "epoch": epoch,
+                "train_loss": train_loss,
+                "validation_loss": validation_loss,
+                "validation_accuracy": validation_accuracy,
+                "test_loss": None,
+                "test_accuracy": None,
+                "model_config": {
+                    "vocab_size": VOCAB_SIZE,
+                    "max_length": MAX_LENGTH,
+                    "embed_dim": EMBED_DIM,
+                    "num_heads": NUM_HEADS,
+                    "ff_dim": FF_DIM,
+                    "num_layers": 1,
+                    "num_classes": 2,
+                    "dropout": float(source.get("model_config", {}).get("dropout", 0.1)),
+                },
+                "binarization_config": {
+                    "method": "binaryconnect_ste",
+                    "weight_values": [-1, 1],
+                    "binary_layers": list(BINARY_LAYER_NAMES),
+                    "ste_clip_value": STE_CLIP_VALUE,
+                    "binary_during_forward": True,
+                    "latent_weight_dtype": "float32",
+                    "floating_components": [
+                        "token_embedding", "position_embedding", "out_proj", "linear1",
+                        "linear2", "classifier", "layer_norm", "softmax", "residual_add",
+                    ],
+                },
+                "class_labels": source.get("class_labels", ["negative", "positive"]),
+                "vocabulary_path": "data/vocabulary.json",
+                "vocabulary_sha256": vocabulary_sha256,
+                "source_fp32_checkpoint": str(fp32_checkpoint),
+                "source_fp32_epoch": source.get("epoch"),
+                "source_fp32_validation_accuracy": source.get("validation_accuracy"),
+                "source_fp32_state_bytes": source_state_bytes,
+                "training_state_bytes": training_state_bytes,
+                # Actual training checkpoint remains FP32 because STE optimization needs latent weights.
+                "state_size_ratio_vs_fp32": training_state_bytes / source_state_bytes,
+                **memory,
+                "operation_type": "binary Q/K/V projections; FP32 remainder",
+            }
+            save_checkpoint(bnn_checkpoint, model, **metadata)
+            best_metadata = metadata
+            print(f"Saved best BNN checkpoint (epoch {epoch}).", flush=True)
+
+    # Reload best epoch before test evaluation.
+    from model import load_bnn_checkpoint
+    best_model, checkpoint = load_bnn_checkpoint(bnn_checkpoint)
+    best_model = best_model.to(device)
+    test_loss, test_accuracy = evaluate(best_model, test_loader, loss_function, device)
+    checkpoint["test_loss"] = test_loss
+    checkpoint["test_accuracy"] = test_accuracy
+    checkpoint["model_state_dict"] = {
+        name: tensor.detach().cpu() for name, tensor in best_model.state_dict().items()
+    }
+    torch.save(checkpoint, bnn_checkpoint)
+
+    json_metrics = {key: value for key, value in checkpoint.items() if key != "model_state_dict"}
+    metrics_path.parent.mkdir(parents=True, exist_ok=True)
+    metrics_path.write_text(json.dumps(json_metrics, indent=2) + "\n", encoding="utf-8")
+
+    print(f"Best validation loss: {checkpoint['validation_loss']:.4f}")
+    print(f"Best validation accuracy: {checkpoint['validation_accuracy']:.2%}")
+    print(f"BNN test accuracy: {test_accuracy:.2%}")
+    print(
+        "Estimated deployment parameter storage: "
+        f"{checkpoint['estimated_deployment_bytes'] / 1024:.1f} KiB "
+        f"({checkpoint['estimated_deployment_size_ratio_vs_fp32']:.1%} of FP32 raw parameter bytes)"
+    )
+    print(f"Weights saved to: {bnn_checkpoint}")
+    print(f"Metrics JSON: {metrics_path}")
+    return bnn_checkpoint
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fp32-checkpoint", default=DEFAULT_FP32_CHECKPOINT)
+    parser.add_argument("--checkpoint", default=DEFAULT_BNN_CHECKPOINT)
+    parser.add_argument("--metrics", default=DEFAULT_METRICS_PATH)
+    parser.add_argument("--epochs", type=int, default=NUM_EPOCHS)
+    parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
+    parser.add_argument("--learning-rate", type=float, default=LEARNING_RATE)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    return parser.parse_args()
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    train(
+        fp32_checkpoint=args.fp32_checkpoint,
+        bnn_checkpoint=args.checkpoint,
+        metrics_path=args.metrics,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        learning_rate=args.learning_rate,
+        seed=args.seed,
+        device=args.device,
+    )
