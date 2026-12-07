@@ -153,7 +153,7 @@ def show_raster(result):
     draw_heatmap(
         visible.T, [str(index) for index in range(start, end + 1)],
         [str(index) for index in range(1, len(spikes) + 1)],
-        "Simulation timestep", "Neuron", domain=[0, 1],
+        "Simulation timestep", "Neuron", domain=[0, 1], value_title="Spike",
     )
 
 
@@ -205,7 +205,10 @@ def show_attention(result):
     if mode != "Instantaneous":
         st.caption(f"Includes simulation steps 1 through {step}.")
     labels = result["token_labels"]
-    draw_heatmap(matrix, labels, labels, "Key token", "Query token", domain=[0, maximum])
+    draw_heatmap(
+        matrix, labels, labels, "Key token", "Query token",
+        domain=[0, maximum], value_title="Co-activations",
+    )
 
 
 def show_activity(result):

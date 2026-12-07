@@ -5,30 +5,32 @@ import pandas as pd
 import streamlit as st
 
 
-def draw_heatmap(matrix, row_labels, column_labels, x_title, y_title, show_column_label=True, domain=None):
-    """Draws a heatmap with the given matrix, row labels, and column labels."""
-
-    squares = []
+def draw_heatmap(
+    matrix, row_labels, column_labels, x_title, y_title, *,
+    show_column_label=True, domain=None, value_title="Value",
+):
+    """Render the matrix with ordered axis labels and optional fixed colors."""
+    cells = []
     for row_index, row_label in enumerate(row_labels):
-        for col_index, col_label in enumerate(column_labels):
-            squares.append({
-                "row" : row_label,
-                "column" : col_label,
-                "value" : float(matrix[row_index][col_index])   
+        for column_index, column_label in enumerate(column_labels):
+            cells.append({
+                "row": row_label,
+                "column": column_label,
+                "value": float(matrix[row_index][column_index]),
             })
 
-    table = pd.DataFrame(squares)
-
-    x_axis = alt.X("column:O", title = x_title, sort=list(column_labels), axis=alt.Axis(labels=show_column_label))
-    y_axis = alt.Y("row:O", title = y_title, sort=list(row_labels))
-    color = alt.Color("value:Q", scale=alt.Scale(scheme="viridis", domain=domain if domain is not None else alt.Undefined))
-    hover_text = ["row", "column", alt.Tooltip("value:Q", format=".3f")]
-
-    chart = alt.Chart(table).mark_rect().encode(
-        x=x_axis,
-        y=y_axis,
-        color=color,
-        tooltip=hover_text
+    x_axis = alt.X(
+        "column:O", title=x_title, sort=list(column_labels),
+        axis=alt.Axis(labels=show_column_label),
     )
-    chart = chart.properties(height=min(670, max(200, 22 * len(row_labels))))
+    y_axis = alt.Y("row:O", title=y_title, sort=list(row_labels))
+    scale = alt.Scale(scheme="viridis", domain=domain if domain is not None else alt.Undefined)
+    tooltip = [
+        alt.Tooltip("row:O", title=y_title),
+        alt.Tooltip("column:O", title=x_title),
+        alt.Tooltip("value:Q", title=value_title, format=".3f"),
+    ]
+    chart = alt.Chart(pd.DataFrame(cells)).mark_rect().encode(
+        x=x_axis, y=y_axis, color=alt.Color("value:Q", title=value_title, scale=scale), tooltip=tooltip,
+    ).properties(height=min(670, max(200, 22 * len(row_labels))))
     st.altair_chart(chart)
