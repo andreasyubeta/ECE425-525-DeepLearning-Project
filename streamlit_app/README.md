@@ -1,10 +1,11 @@
 # Transformer Explorer
 
-In **Intermediate: Apply & Analyze**, enter text for FP32, INT8, SNN, or BNN
-and select **Submit**. Each model uses its trained CPU checkpoint and displays
-the predicted sentiment and both class probabilities. The FP32, INT8, and BNN
-views show per-head attention, Q/K/V features, and feed-forward activations.
-The app numbers token positions so repeated words remain distinguishable.
+In **Apply and Analyze**, type one sentence or choose a preset. Select FP32,
+INT8, BNN, or SNN and click **Run all variants**. The summary compares their
+sentiment predictions and confidence using the same sentence. FP32, INT8, and
+BNN show per-head attention, Q/K/V features, and feed-forward activations.
+With FP32 in the run, **Show difference from FP32** displays the differences
+for INT8 and BNN. The SNN has separate spiking activity charts.
 
 ## Run locally
 
@@ -21,7 +22,7 @@ Open http://localhost:8501 if the browser does not open automatically.
 
 ## Explore the spiking Transformer
 
-Open **SNN settings** in Apply & Analyze. Select the included `snn.pt` or choose
+Open **SNN settings** in Apply and Analyze. Select the included `snn.pt` or choose
 another `snn*.pt` file from `streamlit_app/checkpoints/`. The panel shows the
 checkpoint epoch and compares trained and active neuron settings. Once text has
 been submitted, adjusting timesteps, threshold, or membrane decay reruns that

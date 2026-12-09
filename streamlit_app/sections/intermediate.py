@@ -1,147 +1,214 @@
-"""Text-input interfaces for the project's four sentiment models."""
+"""Compare sentiment predictions and internal activations for one shared sentence."""
 
 import pandas as pd
 import streamlit as st
 
-from data.preprocessing import MAX_LENGTH
 from streamlit_app.charts import draw_heatmap
-from streamlit_app.inference import SUPPORTED_MODELS, run_inference
-from streamlit_app.snn_views import show_snn_result, snn_controls
+from streamlit_app.inference import run_inference
+from streamlit_app.snn_views import show_snn_result, snn_controls, update_snn_inference
 
-
+MODEL_NAMES = ("FP32", "INT8", "BNN", "SNN")
 NUM_HEADS = 2
 VIEWS = ("Prediction", "Attention scores", "Q", "K", "V", "FFN")
 VIEWS_HEAD = ("Attention scores", "Q", "K", "V")
 
+
+PRESETS = {
+    "Type your own": "",
+    "Clearly positive": "a wonderful, heartfelt movie with brilliant acting",
+    "Clearly negative": "a boring mess with terrible dialogue",
+    "Negation" : "this movie is not bad at all",
+    "Mixed feelings": "the acting was fantastic, but the plot was painfully slow",
+    "Sarcasm" : "great, another 2 hours of my life i wont ever get back"
+}
+
+WHAT_TO_NOTICE = {
+    "Prediction" : "Do all variants agree? Lower precision usually shows up first as a shift in confidence, "
+    "and only sometimes flips the label. Try the negation and sarcasm examples.",
+
+    "Attention scores" : "Each row is one word asking 'which words should I listen to? Binarizing Q and K "
+    "changes these scores directly, so compare FP32 and BNN.",
+
+    "Q" : "Query vectors, one row per word. INT8's differences are small rounding noise, BNN's queries come from "
+    "+1/-1 weights, so they can look very different.",
+
+    "K" : "Key vectors, one row per word. Compare how much each variants keys drift from FP32.",
+
+    "V" : "Value vectors: the information each word passes on. Differences here change what attention blends together.",
+
+    "FFN" : "Feed-forward activations after ReLU. BNN leaves this layer in FP32, so any change "
+    "you see was passed down from the binarized attention above it.",
+}
+
+METRIC_LABELS = {
+    "validation_accuracy" : "Validation Accuracy",
+    "test_accuracy" : "Test Accuracy",
+    "state_size_ratio_vs_fp32" : "Serialized state size relative to FP32",
+    "estimated_deployment_size_ratio_vs_fp32" : "Estimated deployment parameter size in relation to FP32",
+    "binary_weight_fraction" : "Fraction of trainable paramaters stored as binary at deployment",
+
+}
+
 def head_label(head_index):
-    """Show head 0 as "Head 1 and then Head 2 and so on"""
     return f"Head {head_index + 1}"
 
-def contains_text(inputs):
-    """true if atleast one text box has something other than spaces in it"""
-    return any(text.strip() for text in inputs.values())
+def use_preset():
+    st.session_state["shared_text"] = PRESETS[st.session_state["preset"]]
 
-def show_view(view, head, result):
-    """Render checkpoint predictions or padding-free intermediate tensors."""
-    token_labels = result["token_labels"]
-    if result["truncated"]:
-        st.caption(f"Input was truncated to its first {MAX_LENGTH} tokens.")
+def run_all(text, model_names):
+    results, errors = {}, {}
+    for model_name in model_names:
+        if model_name == "SNN":
+            continue
+        try:
+            results[model_name] = run_inference(model_name, text)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
+            errors[model_name] = str(error)
+    st.session_state.pop("snn_request", None)
+    st.session_state["submitted_text"] = text
+    st.session_state["submitted_models"] = list(model_names)
+    st.session_state["inference_results"] = results
+    st.session_state["inference_errors"] = errors
 
+def matrix_for(view, head, result):
+    if view == "Attention scores" :
+        return result["attention_weights"][head]
+    if view == "FFN":
+        return result ["ffn_hidden"]
+    return result[view.lower()][head]
+
+
+def show_prediction(result):
+    labels = result["class_labels"]
+    st.metric("Prediction", labels[result["prediction"]].capitalize())
+    st.metric("Confidence", f"{result['confidence']:.1%}")
+    st.dataframe(
+        pd.DataFrame({
+            "Class": [label.capitalize() for label in labels],
+            "Probability": [f"{float(value):.1%}" for value in result["probabilities"]]
+        }),
+        hide_index = True,
+    )
+    if result["metrics"]:
+        with st.expander("Saved evaluation metrics"):
+            for key, value in result["metrics"].items():
+                st.write(f"{METRIC_LABELS[key]}: {value:.2%}")
+
+def show_view(view, head, result, baseline=None):
     if view == "Prediction":
-        labels = result["class_labels"]
-        left_column, right_column = st.columns(2)
-        left_column.metric("Prediction", labels[result["prediction"]].capitalize())
-        right_column.metric("Confidence", f"{result['confidence']:.1%}")
-        st.dataframe(
-            pd.DataFrame({
-                "Class": [label.capitalize() for label in labels],
-                "Probability": [f"{float(value):.1%}" for value in result["probabilities"]],
-            }),
-            hide_index=True,
-        )
-        if result["metrics"]:
-            with st.expander("Saved evaluation metrics"):
-                for key, value in result["metrics"].items():
-                    label = {
-                        "validation_accuracy": "Validation accuracy",
-                        "test_accuracy": "Test accuracy",
-                        "state_size_ratio_vs_fp32": "Serialized state size relative to FP32",
-                        "estimated_deployment_size_ratio_vs_fp32": "Estimated deployment parameter size relative to FP32",
-                        "binary_weight_fraction": "Fraction of trainable parameters stored as binary at deployment",
-                    }[key]
-                    st.write(f"{label}: {value:.2%}")
+        show_prediction(result)
+        return
+
+    matrix = matrix_for(view, head, result)
+    if baseline is not None:
+        matrix = matrix - matrix_for(view, head,baseline)
+
+    token_labels = result["token_labels"]
+    if view =="Attention scores":
+        column_labels = token_labels
+        x_title = "Key token"
+        show_column_labels = True
+        y_title = "Query token"
+
+    else:
+        column_labels = [str(index+1) for index in range(matrix.shape[-1])]
+        x_title = "Hidden neuron" if view == "FFN" else "Feature"
+        y_title = "Token"
+        show_column_labels = False
+
+    if baseline is not None:
+        st.caption("Difference from FP32: blue = higher, red = lower, white = unchanged.")
+    draw_heatmap(
+        matrix, token_labels, column_labels, x_title, y_title,
+        show_column_label=show_column_labels, difference=baseline is not None,
+        value_title="Difference" if baseline is not None else "Value",
+    )
 
 
-    elif view == "Attention scores":
-        st.caption(f"Normalized attention weights for {head_label(head)}. Rows = queries; columns = keys.")
-        draw_heatmap(
-            result["attention_weights"][head], token_labels, token_labels,
-            "Key token", "Query token",
-        )
+def show_summary(results):
+    baseline = results.get("FP32")
+    rows = []
+    for model_name, result in results.items():
+        row = {
+            "Variant": model_name,
+            "Prediction": result["class_labels"][result["prediction"]].capitalize(),
+            "Confidence": f"{result['confidence']:.1%}"
+        }
 
-    elif view == "FFN":
-        matrix = result["ffn_hidden"]
-        st.caption("Feedforward hidden activations after ReLU.")
-        draw_heatmap(
-            matrix, token_labels, [str(index + 1) for index in range(matrix.shape[-1])],
-            "Hidden neuron", "Token", show_column_label=False,
-        )
-
-    elif view in ("Q", "K", "V"):
-        matrix = result[view.lower()][head]
-        st.caption(f"{view} projection features for {head_label(head)}.")
-        draw_heatmap(
-            matrix, token_labels, [str(index + 1) for index in range(matrix.shape[-1])],
-            "Feature", "Token", show_column_label=False,
-        )
-
+        if baseline is not None:
+            row["Agrees with FP32"] = "Yes" if result["prediction"] == baseline ["prediction"] else "No"
+        rows.append(row)
+    st.dataframe(pd.DataFrame(rows), hide_index = True)
 
 def render():
-    st.header("Intermediate: Apply & Analyze", anchor = "intermediate")
-    st.write("Run a sentence through each variant and compare what happens inside the transformer.")
+    st.header("Apply and Analyze", anchor="intermediate")
+    st.write("Run the same sentence through each variant and compare what happens inside the Transformer.")
 
-    left, middle, right = st.columns(3)
-    selected_models = left.multiselect(
-        "Variants to show", options=SUPPORTED_MODELS, default=list(SUPPORTED_MODELS),
-        key="explorer_models",
-    )
-    view = middle.radio("What to look at", options=VIEWS, key="explorer_view")
-    head = right.radio(
-        "Attention head", options=range(NUM_HEADS), format_func=head_label,
-        horizontal=True, disabled=view not in VIEWS_HEAD, key="explorer_head",
-    )
+    st.selectbox("Start from an example", options=list(PRESETS), key="preset", on_change=use_preset)
+    with st.form("shared_input_form"):
+        text = st.text_area("Sentence", key="shared_text", placeholder="Type a movie-review sentence here...")
+        selected_models = st.multiselect(
+            "Variants to compare", options=MODEL_NAMES, default=list(MODEL_NAMES),
+            key="intermediate_models",
+        )
+        submitted = st.form_submit_button("Run all variants")
 
+    if submitted:
+        if text.strip():
+            run_all(text, selected_models)
+        else:
+            st.warning("Type a sentence or pick an example first.")
+
+    submitted_models = st.session_state.get("submitted_models", ())
     snn_selection = None
-    if "SNN" in selected_models:
+    if "SNN" in selected_models or "SNN" in submitted_models:
         with st.expander("SNN settings"):
             snn_selection = snn_controls()
 
-    with st.form("text_input_form"):
-        columns = st.columns(2)
-        model_inputs = {}
-        for index, model_name in enumerate(selected_models):
-            with columns[index%2]:
-                model_inputs[model_name] = st.text_area(model_name, placeholder = "Type a sentence or paragraph here", key = f"{model_name.lower()}_text",)
-        submitted = st.form_submit_button("Submit")
+    if "submitted_text" not in st.session_state:
+        return
 
-    if submitted:
-        st.session_state["submitted_inputs"] = dict(model_inputs)
-        results = {}
-        errors = {}
+    submitted_text = st.session_state["submitted_text"]
+    if "SNN" in submitted_models:
+        update_snn_inference(submitted_text, snn_selection)
 
-        for model_name, text in model_inputs.items():
-            if not text.strip() or model_name == "SNN":
-                continue
-            try:
-                results[model_name] = run_inference(model_name, text)
-            except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
-                errors[model_name] = str(error)
+    saved = st.session_state["inference_results"]
+    results = {name: saved[name] for name in submitted_models if name in saved}
+    st.caption("Submitted sentence")
+    st.text(submitted_text)
+    if any(result["truncated"] for result in results.values()):
+        st.caption("Long inputs were truncated to the relevant checkpoint's token limit.")
 
-        st.session_state.pop("snn_request", None)
-        st.session_state["inference_results"] = results
-        st.session_state["inference_errors"] = errors
+    for model_name, error in st.session_state["inference_errors"].items():
+        st.error(f"Could not run {model_name}: {error}")
+    if not results:
+        return
 
-    saved_inputs = st.session_state.get("submitted_inputs", {})
+    st.subheader("Apply: what each variant predicts")
+    show_summary(results)
 
-    if submitted and not contains_text(model_inputs):
-        st.warning("Enter text for at least one model.")
+    conventional = [name for name in results if name != "SNN"]
+    if conventional:
+        st.subheader("Analyze: what changes inside")
+        view_column, head_column, difference_column = st.columns(3)
+        view = view_column.radio("What to look at", options=VIEWS, key="intermediate_view")
+        head = head_column.radio(
+            "Attention head", options=range(NUM_HEADS), format_func=head_label,
+            horizontal=True, disabled=view not in VIEWS_HEAD, key="intermediate_head",
+        )
+        show_difference = difference_column.toggle(
+            "Show difference from FP32", key="intermediate_difference",
+            disabled=view == "Prediction" or "FP32" not in results,
+            help="Subtracts FP32 values from the other conventional variants.",
+        )
+        st.info(WHAT_TO_NOTICE[view], icon="💡")
 
-    for model_name in selected_models:
-        text = saved_inputs.get(model_name, "")
-        if not text.strip():
-            continue
+        for column, model_name in zip(st.columns(len(conventional)), conventional):
+            with column:
+                st.markdown(f"#### {model_name}")
+                use_baseline = show_difference and model_name != "FP32" and view != "Prediction"
+                show_view(view, head, results[model_name], results.get("FP32") if use_baseline else None)
 
-        st.subheader(f"{model_name} input")
-        st.text(text)
-
-        if model_name == "SNN":
-            if snn_selection is not None:
-                show_snn_result(text, snn_selection)
-            continue
-        error = st.session_state.get("inference_errors", {}).get(model_name)
-        if error:
-            st.error(f"Could not run {model_name} : {error}")
-            continue
-        result = st.session_state.get("inference_results", {}).get(model_name)
-        if result is not None:
-            show_view(view, head, result)
+    if "SNN" in results:
+        st.subheader("Analyze SNN activity")
+        show_snn_result(results["SNN"])

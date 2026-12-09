@@ -80,10 +80,17 @@ def snn_controls() -> SNNSelection | None:
     return SNNSelection(path, revision, loaded, settings)
 
 
-def show_snn_result(text: str, selection: SNNSelection) -> None:
+def update_snn_inference(text: str, selection: SNNSelection | None) -> None:
+    """Refresh the submitted result before the shared predictions are rendered."""
+    results = st.session_state["inference_results"]
+    errors = st.session_state["inference_errors"]
+    if selection is None:
+        st.session_state.pop("snn_request", None)
+        results.pop("SNN", None)
+        errors.pop("SNN", None)
+        return
+
     request = (text, selection.path, selection.revision, selection.settings)
-    results = st.session_state.get("inference_results", {})
-    errors = st.session_state.get("inference_errors", {})
     if request != st.session_state.get("snn_request"):
         results.pop("SNN", None)
         errors.pop("SNN", None)
@@ -93,11 +100,8 @@ def show_snn_result(text: str, selection: SNNSelection) -> None:
             errors["SNN"] = str(error)
         st.session_state["snn_request"] = request
 
-    if "SNN" in errors:
-        st.error(f"Could not run SNN: {errors['SNN']}")
-        return
 
-    result = results["SNN"]
+def show_snn_result(result: dict) -> None:
     if result["truncated"]:
         st.caption(f"Input was truncated to its first {result['max_length']} tokens.")
     st.caption("Tokens · " + " · ".join(result["token_labels"]))

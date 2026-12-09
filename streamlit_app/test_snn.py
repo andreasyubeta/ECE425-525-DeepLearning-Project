@@ -59,10 +59,10 @@ class StreamlitSNNTests(unittest.TestCase):
     def test_controls_rerun_inference_but_view_changes_reuse_telemetry(self):
         with patch("streamlit_app.inference.CHECKPOINT_DIRECTORY", self.path.parent):
             app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
-            app.multiselect(key="explorer_models").set_value(["SNN"]).run()
+            app.multiselect(key="intermediate_models").set_value(["SNN"])
             base_chart_count = len(app.get("vega_lite_chart"))
-            app.text_area(key="snn_text").set_value("A wonderful movie!")
-            next(button for button in app.button if button.label == "Submit").click().run()
+            app.text_area(key="shared_text").set_value("A wonderful movie!")
+            next(button for button in app.button if button.label == "Run all variants").click().run()
             self.assertFalse(app.exception)
             self.assertFalse(app.error)
             initial = app.session_state["inference_results"]["SNN"]
@@ -78,6 +78,9 @@ class StreamlitSNNTests(unittest.TestCase):
             current = app.session_state["inference_results"]["SNN"]
             self.assertEqual(current["settings"].timesteps, 1)
             self.assertEqual(len(current["spikes_per_timestep"]), 1)
+            summary = next(frame.value for frame in app.dataframe if "Confidence" in frame.value)
+            self.assertEqual(list(summary["Variant"]), ["SNN"])
+            self.assertEqual(summary["Confidence"].iloc[0], f"{current['confidence']:.1%}")
             self.assertTrue(any("Experimental settings" in item.value for item in app.warning))
             second_session = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
             self.assertEqual(next(s.value for s in second_session.slider if s.label == "Timesteps"), 4)

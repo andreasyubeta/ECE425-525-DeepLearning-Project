@@ -7,7 +7,7 @@ import streamlit as st
 
 def draw_heatmap(
     matrix, row_labels, column_labels, x_title, y_title, *,
-    show_column_label=True, domain=None, value_title="Value",
+    show_column_label=True, domain=None, value_title="Value", difference=False,
 ):
     """Render the matrix with ordered axis labels and optional fixed colors."""
     cells = []
@@ -24,7 +24,11 @@ def draw_heatmap(
         axis=alt.Axis(labels=show_column_label),
     )
     y_axis = alt.Y("row:O", title=y_title, sort=list(row_labels))
-    scale = alt.Scale(scheme="viridis", domain=domain if domain is not None else alt.Undefined)
+    scale = alt.Scale(
+        scheme="redblue" if difference else "viridis",
+        domainMid=0 if difference else alt.Undefined,
+        domain=domain if domain is not None else alt.Undefined,
+    )
     tooltip = [
         alt.Tooltip("row:O", title=y_title),
         alt.Tooltip("column:O", title=x_title),
