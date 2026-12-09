@@ -12,6 +12,7 @@ import random
 from data.preprocessing import load_sst2
 
 OUTPUT_PATH = Path(__file__).resolve().parents[1] / "streamlit_app" / "assets" / "sst2_overview.json"
+TEST_OUTPUT_PATH = OUTPUT_PATH.parent / "sst2_test.json"
 LABELS = ("negative", "positive")
 EXAMPLES_PER_LABEL = 4
 
@@ -46,6 +47,10 @@ def main():
     OUTPUT_PATH.write_text(json.dumps(overview, indent=2), encoding="utf-8")
     print(f"Saved {OUTPUT_PATH}")
 
+    test_rows = [{"sentence": row["sentence"].strip(), "label": int(row["label"])} for row in dataset["test"]]
+    TEST_OUTPUT_PATH.write_text(json.dumps(test_rows, indent=1), encoding="utf-8")
+    print(f"Saved {TEST_OUTPUT_PATH} ({len(test_rows)} sentences)")
+
 
 if __name__ == "__main__":
-    main()
+    main()

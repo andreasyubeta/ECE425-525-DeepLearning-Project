@@ -25,10 +25,10 @@ QUIZ = [
     ("How many different values can an INT8 number take?",
      ["8", "128", "256", "32"],
      "256",
-     "INT8 gives is 256 (2^8) combinations, from -128 to 127"),
+     "INT8 gives 256 (2^8) combinations, from -128 to 127"),
 
     ("In this module, FP32 and INT8 are...",
-     ["Two seperatly trained models",
+     ["Two separately trained models",
       "The same trained model with different precisions",
       "Two different datasets"],
       "The same trained model with different precisions",
@@ -37,7 +37,7 @@ QUIZ = [
     ("In the BNN, which values can the Q, K and V weights take?",
      ["0 or 1", "Any decimal number", "-1 or +1", "-128 to 127"],
      "-1 or +1",
-     "sign(w) keeps only the sign off each weight"),
+     "sign(w) keeps only the sign of each weight"),
 
     ("When does a spiking neuron fire?",
      ["Every timestep", 
@@ -67,8 +67,8 @@ def simulate_lif(input_current, leak, threshold):
 
 def show_basics():
     st.subheader("1. What a neural network is")
-    st.markdown("A neural network is build from **neurons**. Each neuron multiplies its input by learned "
-                "nuymbers called **weights**, adds them up with a **bias**, and passes the result onwards.")
+    st.markdown("A neural network is built from **neurons**. Each neuron multiplies its input by learned "
+                "numbers called **weights**, adds them up with a **bias**, and passes the result onwards.")
 
     st.latex(r"y = w_1 x_1 + w_2x_2 + \dots + w_n x_n + b")
     st.markdown(
@@ -77,7 +77,7 @@ def show_basics():
         "- $b$ : the bias, learned offset\n"
         "- $y$ : the output passed onto the next layer\n\n"
 
-        "A **layer** is many neurons side by side, and **training** means nudging every weight so the models predictions get closer to the correct labels. Out model has about 420,000 weights. Every variant on this page changes *how those weights are stored or used*."
+        "A **layer** is many neurons side by side, and **training** means nudging every weight so the model's predictions get closer to the correct labels. Our model has about 420,000 weights. Every variant on this page changes *how those weights are stored or used*."
     )
 
 def show_transformer():
@@ -115,7 +115,7 @@ def show_transformer():
 def show_quantization():
     st.subheader("3. Number precision and quantization")
     st.markdown(
-        "computers store numbers as **bits**. More bits means more possible values," \
+        "Computers store numbers as **bits**. More bits means more possible values, " \
         " but more memory and more energy per calculation.\n\n"
         "**FP32 (32-bit floating point)** stores a decimal number in three parts:"
     )
@@ -196,7 +196,7 @@ def show_binarization():
 def show_spiking():
     st.subheader("5. Spiking Neural Networks (SNN)")
     st.markdown(
-        "Normal neurons output a number every time. **Spiking neurons** build up a charge over several" \
+        "Normal neurons output a number every time. **Spiking neurons** build up a charge over several " \
         " **timesteps** and only send a signal (a **spike**, 1 or 0) " \
         "when the charge crosses a **threshold**. The most common model is the **leaky-integrate-and-fire (LIF)** neuron:"
     )
@@ -251,7 +251,7 @@ def show_quiz():
 
 
 def render():
-    st.header("Remember and Understand", anchor="beginner")
+    st.header("Beginner: Remember & Understand", anchor="beginner")
 
     show_basics()
     show_transformer()

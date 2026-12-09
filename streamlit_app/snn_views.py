@@ -90,12 +90,13 @@ def update_snn_inference(text: str, selection: SNNSelection | None) -> None:
         errors.pop("SNN", None)
         return
 
-    request = (text, selection.path, selection.revision, selection.settings)
+    repeats = st.session_state.get("timing_runs", 1)
+    request = (text, selection.path, selection.revision, selection.settings, repeats)
     if request != st.session_state.get("snn_request"):
         results.pop("SNN", None)
         errors.pop("SNN", None)
         try:
-            results["SNN"] = run_snn_inference(selection.loaded, text, selection.settings)
+            results["SNN"] = run_snn_inference(selection.loaded, text, selection.settings, repeats)
         except LOAD_ERRORS as error:
             errors["SNN"] = str(error)
         st.session_state["snn_request"] = request

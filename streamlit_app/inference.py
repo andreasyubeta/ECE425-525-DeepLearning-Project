@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 import importlib.util
 from pathlib import Path
+import statistics
 import sys
 import time
 from typing import Any
@@ -107,17 +108,27 @@ def load_model(model_name, checkpoint_path=None, vocabulary_path=DEFAULT_VOCABUL
     )
 
 
-def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=None) -> dict:
+def timed_forward(model, input_ids, repeats=1):
+    """Run the instrumented forward pass `repeats` times; return the output and the median time in ms."""
+    timings = []
+    for _ in range(max(1, int(repeats))):
+        start = time.perf_counter()
+        outputs = model.forward_with_intermediates(input_ids)
+        timings.append((time.perf_counter() - start) * 1_000)
+    return outputs, statistics.median(timings)
+
+
+def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=None, repeats=1) -> dict:
     """Encode with the training vocabulary and return detached prediction data."""
     if model_name == "SNN":
-        return run_snn_inference(load_model(model_name, checkpoint_path), text, settings)
+        return run_snn_inference(load_model(model_name, checkpoint_path), text, settings, repeats)
     loaded = load_model(model_name) if checkpoint_path is None else load_model(model_name, checkpoint_path)
     input_ids = loaded.vocabulary.batch_encode([text])
     tokens = loaded.vocabulary.tokenize(text)
     displayed_tokens = tokens[:MAX_LENGTH] or ["<unk>"]
     count = len(displayed_tokens)
     with torch.inference_mode():
-        outputs = loaded.model.forward_with_intermediates(input_ids)
+        outputs, latency_ms = timed_forward(loaded.model, input_ids, repeats)
         if hasattr(outputs, "as_dict"):
             outputs = outputs.as_dict()
     return {
@@ -128,6 +139,7 @@ def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=
         "class_labels": tuple(loaded.metadata["class_labels"]),
         "token_labels": [f"{index + 1}: {token}" for index, token in enumerate(displayed_tokens)],
         "truncated": len(tokens) > MAX_LENGTH,
+        "latency_ms": latency_ms,
         "attention_weights": outputs["attention_weights"][0, :, :count, :count].cpu(),
         "q": outputs["q"][0, :, :count, :].cpu(),
         "k": outputs["k"][0, :, :count, :].cpu(),
@@ -173,7 +185,7 @@ def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=
     }
 
 
-def run_snn_inference(loaded: LoadedModel, text: str, settings=None) -> dict:
+def run_snn_inference(loaded: LoadedModel, text: str, settings=None, repeats=1) -> dict:
     """Run an instrumented forward on a private copy of a cached, trained SNN."""
     model = deepcopy(loaded.model)
     model.configure_neurons(settings or model.config.neurons)
@@ -183,9 +195,7 @@ def run_snn_inference(loaded: LoadedModel, text: str, settings=None) -> dict:
     displayed = tokens[:length] or ["<unk>"]
     ids = vocabulary.batch_encode([text])[:, :len(displayed)].contiguous()
     with torch.inference_mode():
-        start = time.perf_counter()
-        output = model.forward_with_intermediates(ids)
-        latency_ms = (time.perf_counter() - start) * 1_000
+        output, latency_ms = timed_forward(model, ids, repeats)
     logits = output["logits"][0]
     probabilities = logits.softmax(dim=-1)
     confidence, prediction = probabilities.max(dim=-1)

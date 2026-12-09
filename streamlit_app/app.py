@@ -1,4 +1,4 @@
-"""Text-input interfaces for the project's four sentiment models."""
+"""Single-page learning path: Introduction, then Beginner, Intermediate and Advanced."""
 
 from pathlib import Path
 import sys
@@ -11,15 +11,15 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from streamlit_app.sections import intro, beginner, intermediate, advanced
 
-st.set_page_config(page_title= "Binary NN, Spiking NN, and FP32/Int8 Explorer", layout = "wide")
+st.set_page_config(page_title="Efficient Transformers Explorer", layout = "wide")
 
 with st.sidebar:
     st.header("Learning path")
     st.markdown(
-        "1. Introduction\n"
-        "2. Remember and Understand\n"
-        "3. Apply and Analyze\n"
-        "4. Evaluate and Create\n"
+        "1. [Introduction](#introduction)\n"
+        "2. [Beginner: Remember & Understand](#beginner)\n"
+        "3. [Intermediate: Apply & Analyze](#intermediate)\n"
+        "4. [Advanced: Evaluate & Create](#advanced)"
     )
 
 
