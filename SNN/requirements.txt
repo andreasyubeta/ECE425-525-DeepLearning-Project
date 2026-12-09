@@ -1,0 +1,2 @@
+-r ../FP-32/requirements.txt
+snntorch==0.9.4

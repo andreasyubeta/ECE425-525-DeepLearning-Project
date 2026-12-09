@@ -3,6 +3,7 @@
 import contextlib
 import hashlib
 import io
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -37,6 +38,8 @@ class INT8ConversionTests(unittest.TestCase):
             fp32_path = directory / "fp32.pt"
             int8_path = directory / "int8.pt"
             metrics_path = directory / "int8_metrics.json"
+            log_path = directory / "int8_efficiency.jsonl"
+            log_path.write_text('{"event": "old_run"}\n')
             self._make_fp32_checkpoint(fp32_path, vocabulary_path)
 
             with (
@@ -49,9 +52,19 @@ class INT8ConversionTests(unittest.TestCase):
                     int8_checkpoint=int8_path,
                     metrics_path=metrics_path,
                     batch_size=2,
+                    log_path=log_path,
                 )
             self.assertEqual(result, int8_path.resolve())
             self.assertTrue(metrics_path.exists())
+            events = [json.loads(line) for line in log_path.read_text().splitlines()]
+            self.assertNotIn("old_run", [row["event"] for row in events])
+            phases = {row["phase"]: row for row in events if row["event"] == "phase"}
+            self.assertEqual(set(phases), {"conversion", "data_preparation", "validation", "test", "export"})
+            self.assertEqual(phases["validation"]["examples"], 2)
+            self.assertGreater(phases["validation"]["examples_per_second"], 0)
+            self.assertEqual(events[-1]["status"], "completed")
+            self.assertEqual(events[-1]["checkpoint_bytes"], int8_path.stat().st_size)
+            self.assertEqual(events[-1]["parameter_count"], 419650)
 
             original, _ = build_int8_from_fp32_checkpoint(fp32_path)
             restored, checkpoint = load_int8_checkpoint(int8_path)
@@ -79,8 +92,23 @@ class INT8ConversionTests(unittest.TestCase):
                     int8_checkpoint=directory / "int8.pt",
                     metrics_path=directory / "metrics.json",
                     evaluate_data=False,
+                    log_path=directory / "efficiency.jsonl",
                 )
             prepare.assert_not_called()
+            events = [json.loads(line) for line in (directory / "efficiency.jsonl").read_text().splitlines()]
+            self.assertEqual(events[-1]["status"], "completed")
+            self.assertIsNone(events[-1]["validation_accuracy"])
+            self.assertNotIn("validation", [row.get("phase") for row in events])
+
+    def test_missing_source_records_failed_conversion(self):
+        with TemporaryDirectory() as directory:
+            directory = Path(directory)
+            log_path = directory / "efficiency.jsonl"
+            with self.assertRaises(FileNotFoundError):
+                train.convert(fp32_checkpoint=directory / "missing.pt", log_path=log_path)
+            events = [json.loads(line) for line in log_path.read_text().splitlines()]
+            self.assertEqual(events[-1]["status"], "failed")
+            self.assertEqual(events[-1]["error_type"], "FileNotFoundError")
 
 
 if __name__ == "__main__":

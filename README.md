@@ -4,7 +4,8 @@ models for sentiment classification. FP32, INT8, SNN, and BNN share the same
 SST-2 data splits, tokenizer, and vocabulary so their behavior can be compared.
 
 The Streamlit application lives in [`streamlit_app/`](streamlit_app/README.md),
-which includes setup and run instructions.
+which includes setup and run instructions. The [SNN development report](SNN/README.md)
+covers the spiking architecture, training, and measured SST-2 results.
 
 Shared SST-2 loading, splitting, and JSON vocabulary handling live in
 [`data/preprocessing.py`](data/README.md). Prepare the data with
@@ -12,9 +13,7 @@ Shared SST-2 loading, splitting, and JSON vocabulary handling live in
 
 ## Directory layout
 
-Items marked **planned** describe the intended structure; those files have not
-been implemented yet. FP32 and INT8 inference and visualizations are connected
-to their checkpoints. SNN and BNN `model.py` files still contain dataset-loading stubs.
+FP32, INT8, SNN, and BNN inference use their trained checkpoints.
 
 ```text
 ECE425-525-DeepLearning-Project/
@@ -34,20 +33,20 @@ ECE425-525-DeepLearning-Project/
 │   ├── requirements.txt         # Planned
 │   └── README.md
 ├── SNN/
-│   ├── model.py                 # Existing stub; architecture planned
-│   ├── train.py                 # Planned: spiking-model training
-│   ├── test_model.py            # Planned
-│   ├── test_train.py            # Planned
-│   ├── requirements.txt         # Planned
-│   └── README.md                # Planned
+│   ├── model.py                 # Temporal spiking sentiment Transformer
+│   ├── Train.py                 # SST-2 training and activity logging
+│   ├── checkpoint.py            # Validation and restoration
+│   ├── evaluate.py              # SST-2 evaluation and neuron-setting sweeps
+│   ├── test_model.py
+│   ├── test_training.py
+│   ├── requirements.txt
+│   └── README.md
 ├── BNN/
-│   ├── model.py                 # Existing stub; architecture planned
-│   ├── train.py                 # Planned: binary-weight training/fine-tuning
-│   ├── test_model.py            # Planned
-│   ├── test_train.py            # Planned
-│   ├── requirements.txt         # Planned
-│   ├── README.md                # Planned
-│   └── BNN_Work                 # Existing empty work placeholder
+│   ├── model.py                 # Binary Q/K/V projections
+│   ├── Train.py                 # Fine-tune with a straight-through estimator
+│   ├── test_model.py
+│   ├── README.md
+│   └── BNN_Work
 ├── data/
 │   ├── __init__.py
 │   ├── preprocessing.py
@@ -58,7 +57,11 @@ ECE425-525-DeepLearning-Project/
 │   └── README.md
 └── streamlit_app/
     ├── app.py
+    ├── sections/                # Scrollable learning path and model explorer
     ├── inference.py
+    ├── snn_views.py
+    ├── charts.py
+    ├── test_snn.py
     ├── test_app.py
     ├── test_inference.py
     ├── requirements.txt
@@ -67,15 +70,16 @@ ECE425-525-DeepLearning-Project/
         ├── fp32.pt              # Trained FP32 weights and metadata
         ├── int8.pt              # Quantized INT8 weights and metadata
         ├── int8_metrics.json    # Exported evaluation and model-size metrics
-        ├── snn.pt               # Planned
-        └── bnn.pt               # Planned
+        ├── snn.pt               # Trained SNN weights and metadata
+        ├── bnn.pt               # Trained BNN weights and metadata
+        └── bnn_metrics.json    # Exported evaluation and binary-weight metrics
 ```
 
 ### Files within each model directory
 
-Each model directory follows the same division of responsibilities. FP32 and
-INT8 are implemented; the other variants are planned, as marked above. Their
-tracked training entry points are `FP-32/Train.py` and `INT8/Train.py`.
+Each model directory follows the same division of responsibilities.
+The tracked training entry points are `FP-32/Train.py`, `INT8/Train.py`,
+`SNN/Train.py`, and `BNN/Train.py`.
 
 | File | Purpose |
 | --- | --- |
@@ -92,8 +96,8 @@ The training workflow differs by model:
 | --- | --- | --- |
 | `FP-32/` | Implemented: train the FP32 transformer with AdamW and save the epoch with the lowest validation loss. Defaults: 5 epochs, batch size 64, learning rate `3e-4`. | `streamlit_app/checkpoints/fp32.pt` |
 | `INT8/` | Implemented: map trained FP32 weights into explicit attention projections, dynamically quantize seven linear layers, evaluate, and export. | `streamlit_app/checkpoints/int8.pt` |
-| `SNN/` | Planned: train the spiking architecture, including its neuron settings and simulation timesteps. | `streamlit_app/checkpoints/snn.pt` |
-| `BNN/` | Planned: initialize suitable layers from FP32 weights and fine-tune the binary-weight architecture. | `streamlit_app/checkpoints/bnn.pt` |
+| `SNN/` | Train with surrogate-gradient backpropagation through time. Save the epoch with the lowest validation loss. | `streamlit_app/checkpoints/snn.pt` |
+| `BNN/` | Initialize from FP32 and fine-tune binary Q/K/V projections. | `streamlit_app/checkpoints/bnn.pt` |
 
 ### Shared data and preprocessing
 
@@ -116,10 +120,11 @@ vocabularies are checked against the training split before being reused.
 
 | File/directory | Purpose |
 | --- | --- |
-| `streamlit_app/app.py` | Display FP32/INT8 predictions, confidence, probabilities, attention/Q/K/V/FFN heatmaps, and availability messages for SNN/BNN. |
+| `streamlit_app/app.py` | Render the learning path and sentiment model explorer. |
+| `streamlit_app/snn_views.py` | Display SNN neuron controls, activity charts, and temporal predictions. |
 | `streamlit_app/inference.py` | Cache and validate checkpoints and vocabulary, run CPU inference, and expose tensors without padding. |
-| `streamlit_app/checkpoints/` | Hold FP32 and INT8 checkpoints and INT8 evaluation metrics; SNN/BNN checkpoints are planned. |
-| `streamlit_app/requirements.txt` | Declare Streamlit, PyTorch, Altair, and pandas for inference and visualization. |
+| `streamlit_app/checkpoints/` | Hold all four checkpoints and exported INT8 and BNN evaluation metrics. |
+| `streamlit_app/requirements.txt` | Declare Streamlit, PyTorch, snnTorch, Altair, and pandas for inference and visualization. |
 | `streamlit_app/README.md` | Explain installation and how to launch the application. |
 
 The intended training-to-app workflow is:
@@ -135,7 +140,7 @@ User text → same Vocabulary → token IDs → architecture + saved weights
 ```
 
 Training writes the learned weights to disk; Streamlit loads those files for
-FP32 and INT8. For each supported model, the app:
+FP32, INT8, SNN, and BNN. For each supported model, the app:
 
 1. Import its architecture and instantiate it with the settings used in training.
 2. Read its checkpoint. FP32 supports
@@ -152,9 +157,8 @@ FP32 and INT8. For each supported model, the app:
 Each checkpoint requires its matching architecture and preprocessing. FP32's
 checkpoint contains `model_state_dict`, the selected epoch's metrics, model and
 training settings, class labels, and vocabulary identification. INT8 loading
-restores its quantization configuration; SNN will need its neuron and
-timestep settings plus state reset between inputs; BNN will need its binary
-layer definitions. Their final checkpoint formats will follow their implementations.
+restores its quantization configuration. SNN loading restores neuron settings
+and simulation length, with membrane state initialized for each forward pass.
 
 ## Running the implemented components
 
@@ -174,6 +178,9 @@ python FP-32/Train.py
 # Optional: regenerate INT8 from FP32 without downloading evaluation data.
 python INT8/Train.py --skip-evaluation
 
+# Train the spiking model on SST-2.
+python -m SNN.Train
+
 # Launch predictions and visualizations using the committed checkpoints.
 python -m streamlit run streamlit_app/app.py
 ```
@@ -182,7 +189,16 @@ The app is available at http://localhost:8501. To run only the app with committe
 checkpoints, install `streamlit_app/requirements.txt`; preparing SST-2 or retraining
 is unnecessary. See the app README for offline verification commands.
 
+## Training efficiency logs
+
+FP32, INT8, and SNN write separate JSONL files under `logs/`. Each run replaces
+that model's previous log. SNN logs firing rates and sparsity for each train and
+validation epoch. Override the path with `--log-file PATH`. See [logging details](logs/README.md).
+
 ## Model architecture and plans
+
+The initial project designs appear below. The implemented spiking architecture
+and its settings are documented in the [SNN development report](SNN/README.md).
 
 Using 1 layer, 2 heads, d_model=64, d_ff=128, max_len=32 architecture
 
@@ -241,11 +257,3 @@ We plan to begin with conventional token embeddings, and then convert them into 
 Neurons will accumulate input over time and then produce a spike after reaching a threshold value.  
 
 We plan to leverage the snnTorch library to implement the neurons 
-
-Attention will use spike-based query, key, and value representations 
-
-Instead of applying conventional softmax, the proposed strategy will be to calculate the token interactions from spike coincidences and aggregate the values. The model will process the inputs over simulation timesteps and then aggregate over time to find positive or negative sentiment prediction.  
-
-We plan to start with 2 and then move to 4 timesteps after developing the functional model.  
-
-WE will need to write a custom module to compute element-wise logical operations or binary matrix multiplications across sequence tokens over time.

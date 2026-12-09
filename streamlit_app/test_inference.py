@@ -12,11 +12,15 @@ from streamlit_app.inference import CHECKPOINT_DIRECTORY, load_model, model_modu
 
 
 class CheckpointLoadingTests(unittest.TestCase):
-    def test_both_checkpoints_load_without_module_collisions(self):
+    def test_checkpoints_load_without_module_collisions(self):
         fp32 = load_model("FP32")
         int8 = load_model("INT8")
+        bnn = load_model("BNN")
         self.assertIsInstance(fp32.model, model_module("FP32").FP32SentimentTransformer)
         self.assertIsInstance(int8.model, model_module("INT8").INT8SentimentTransformer)
+        self.assertIsInstance(bnn.model, model_module("BNN").BNNSentimentTransformer)
+        self.assertFalse(bnn.model.training)
+        self.assertEqual(fp32.vocabulary.token_to_id, bnn.vocabulary.token_to_id)
         self.assertFalse(fp32.model.training)
         self.assertFalse(int8.model.training)
         self.assertEqual(fp32.vocabulary.token_to_id, int8.vocabulary.token_to_id)
@@ -29,7 +33,7 @@ class CheckpointLoadingTests(unittest.TestCase):
             path = Path(directory) / "vocabulary.json"
             from data.preprocessing import Vocabulary
             Vocabulary(["different words"]).save(path)
-            for name in ("FP32", "INT8"):
+            for name in ("FP32", "INT8", "BNN"):
                 with self.assertRaisesRegex(ValueError, "vocabulary does not match"):
                     load_model(name, vocabulary_path=path)
 
@@ -56,15 +60,15 @@ class CheckpointLoadingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "num_heads must be 2"):
                 load_model("FP32", checkpoint_path=path)
 
-    def test_missing_checkpoint_and_unimplemented_model(self):
+    def test_missing_checkpoint_and_unknown_model(self):
         with TemporaryDirectory() as directory:
             with self.assertRaises(FileNotFoundError):
                 load_model("FP32", checkpoint_path=Path(directory) / "missing.pt")
         with self.assertRaisesRegex(ValueError, "not available"):
-            load_model("SNN")
+            load_model("Unknown")
 
     def test_submitted_inference_matches_direct_model_calls(self):
-        for name in ("FP32", "INT8"):
+        for name in ("FP32", "INT8", "BNN"):
             for text in ("This movie was wonderful!", "terrible film", "unseenword123", "good " * 40):
                 with self.subTest(model=name, text=text):
                     loaded = load_model(name)
@@ -77,7 +81,7 @@ class CheckpointLoadingTests(unittest.TestCase):
                     self.assertEqual(result["class_labels"], ("negative", "positive"))
 
     def test_heatmaps_exclude_padding_and_preserve_repeated_positions(self):
-        for name in ("FP32", "INT8"):
+        for name in ("FP32", "INT8", "BNN"):
             result = run_inference(name, "Good good movie!")
             self.assertEqual(result["token_labels"], ["1: good", "2: good", "3: movie", "4: !"])
             self.assertEqual(result["attention_weights"].shape, (2, 4, 4))

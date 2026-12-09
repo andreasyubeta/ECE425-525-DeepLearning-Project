@@ -4,6 +4,8 @@
 
 import contextlib
 import io
+import importlib.util
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -13,7 +15,12 @@ import torch
 
 from data.preprocessing import Vocabulary, vocabulary_fingerprint
 from model import FP32SentimentTransformer
-import train
+
+# The tracked name is Train.py; loading by path also works on macOS checkouts
+# whose existing directory entry retained the lowercase spelling.
+train_spec = importlib.util.spec_from_file_location("fp32_training", Path(__file__).with_name("Train.py"))
+train = importlib.util.module_from_spec(train_spec)
+train_spec.loader.exec_module(train)
 
 
 class TrainingTests(unittest.TestCase):
@@ -40,6 +47,8 @@ class TrainingTests(unittest.TestCase):
             vocabulary_path = Path(directory) / "vocabulary.json"
             vocabulary.save(vocabulary_path)
             checkpoint_path = Path(directory) / "checkpoints" / "fp32.pt"
+            log_path = Path(directory) / "fp32_efficiency.jsonl"
+            log_path.write_text('{"event": "old_run"}\n')
             with (
                 patch.object(train, "prepare_data", return_value=(dataset, vocabulary)),
                 patch.object(train, "DEFAULT_VOCABULARY_PATH", vocabulary_path),
@@ -47,7 +56,8 @@ class TrainingTests(unittest.TestCase):
                 patch.object(train, "evaluate", side_effect=validation),
                 contextlib.redirect_stdout(io.StringIO()),
             ):
-                result = train.train(epochs=2, batch_size=2, checkpoint_path=checkpoint_path, device="cpu")
+                result = train.train(epochs=2, batch_size=2, checkpoint_path=checkpoint_path,
+                                     device="cpu", log_path=log_path)
             self.assertEqual(result, checkpoint_path.resolve())
             checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
             self.assertEqual(checkpoint["epoch"], 1)
@@ -57,6 +67,17 @@ class TrainingTests(unittest.TestCase):
                 vocabulary_fingerprint(vocabulary_path),
             )
             self.assertEqual(list(checkpoint_path.parent.iterdir()), [checkpoint_path])
+            events = [json.loads(line) for line in log_path.read_text().splitlines()]
+            self.assertNotIn("old_run", [row["event"] for row in events])
+            epochs = [row for row in events if row["event"] == "epoch"]
+            self.assertEqual(len(epochs), 2)
+            self.assertEqual(events[-1]["status"], "completed")
+            self.assertEqual(events[-1]["completed_epochs"], 2)
+            self.assertEqual(events[-1]["best_epoch"], 1)
+            self.assertEqual(events[-1]["checkpoint_bytes"], checkpoint_path.stat().st_size)
+            self.assertEqual(events[-1]["training_examples"], 8)
+            self.assertGreater(epochs[0]["training_examples_per_second"], 0)
+            self.assertTrue(0 <= epochs[0]["training_accuracy"] <= 1)
 
         torch.manual_seed(42)
         initial = FP32SentimentTransformer()
@@ -92,6 +113,17 @@ class TrainingTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         train.train(**settings)
             prepare.assert_not_called()
+
+    def test_data_failure_replaces_log_and_records_error(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "efficiency.jsonl"
+            path.write_text("previous run")
+            with patch.object(train, "prepare_data", side_effect=RuntimeError("data unavailable")):
+                with self.assertRaisesRegex(RuntimeError, "data unavailable"):
+                    train.train(log_path=path, device="cpu")
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            self.assertEqual(events[-1]["status"], "failed")
+            self.assertEqual(events[-1]["error"], "data unavailable")
 
 
 if __name__ == "__main__":
