@@ -1,10 +1,10 @@
 # Transformer Explorer
 
-Enter text in an FP32, INT8, or SNN field and select **Submit**. Each model uses
-its trained CPU checkpoint and displays the predicted sentiment and both class
-probabilities. The FP32 and INT8 views show per-head attention, Q/K/V features,
-and feed-forward activations. The app numbers token positions so repeated words
-remain distinguishable. The BNN field shows its availability status.
+In **Intermediate: Apply & Analyze**, enter text for FP32, INT8, SNN, or BNN
+and select **Submit**. Each model uses its trained CPU checkpoint and displays
+the predicted sentiment and both class probabilities. The FP32, INT8, and BNN
+views show per-head attention, Q/K/V features, and feed-forward activations.
+The app numbers token positions so repeated words remain distinguishable.
 
 ## Run locally
 
@@ -21,8 +21,8 @@ Open http://localhost:8501 if the browser does not open automatically.
 
 ## Explore the spiking Transformer
 
-Select the included `snn.pt` in **SNN checkpoint** or choose another
-`snn*.pt` file from `streamlit_app/checkpoints/`. The sidebar shows the
+Open **SNN settings** in Apply & Analyze. Select the included `snn.pt` or choose
+another `snn*.pt` file from `streamlit_app/checkpoints/`. The panel shows the
 checkpoint epoch and compares trained and active neuron settings. Once text has
 been submitted, adjusting timesteps, threshold, or membrane decay reruns that
 text. **Restore trained settings** restores the three values. Changes can affect
@@ -59,4 +59,5 @@ From the repository root:
 python -m unittest data.test_vocabulary_compatibility streamlit_app.test_inference streamlit_app.test_app streamlit_app.test_snn -v
 python -m unittest discover -s FP-32 -v
 python -m unittest discover -s INT8 -v
+python -m unittest discover -s BNN -v
 ```

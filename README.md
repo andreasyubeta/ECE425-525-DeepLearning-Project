@@ -13,9 +13,7 @@ Shared SST-2 loading, splitting, and JSON vocabulary handling live in
 
 ## Directory layout
 
-Items marked **planned** describe the intended structure; those files have not
-been implemented yet. FP32, INT8, and SNN inference and visualizations use their
-trained checkpoints. The BNN still has a dataset-loading stub.
+FP32, INT8, SNN, and BNN inference use their trained checkpoints.
 
 ```text
 ECE425-525-DeepLearning-Project/
@@ -44,13 +42,11 @@ ECE425-525-DeepLearning-Project/
 │   ├── requirements.txt
 │   └── README.md
 ├── BNN/
-│   ├── model.py                 # Existing stub; architecture planned
-│   ├── train.py                 # Planned: binary-weight training/fine-tuning
-│   ├── test_model.py            # Planned
-│   ├── test_train.py            # Planned
-│   ├── requirements.txt         # Planned
-│   ├── README.md                # Planned
-│   └── BNN_Work                 # Existing empty work placeholder
+│   ├── model.py                 # Binary Q/K/V projections
+│   ├── Train.py                 # Fine-tune with a straight-through estimator
+│   ├── test_model.py
+│   ├── README.md
+│   └── BNN_Work
 ├── data/
 │   ├── __init__.py
 │   ├── preprocessing.py
@@ -61,6 +57,7 @@ ECE425-525-DeepLearning-Project/
 │   └── README.md
 └── streamlit_app/
     ├── app.py
+    ├── sections/                # Scrollable learning path and model explorer
     ├── inference.py
     ├── snn_views.py
     ├── charts.py
@@ -74,14 +71,15 @@ ECE425-525-DeepLearning-Project/
         ├── int8.pt              # Quantized INT8 weights and metadata
         ├── int8_metrics.json    # Exported evaluation and model-size metrics
         ├── snn.pt               # Trained SNN weights and metadata
-        └── bnn.pt               # Planned
+        ├── bnn.pt               # Trained BNN weights and metadata
+        └── bnn_metrics.json    # Exported evaluation and binary-weight metrics
 ```
 
 ### Files within each model directory
 
 Each model directory follows the same division of responsibilities.
-The tracked training entry points are `FP-32/Train.py`, `INT8/Train.py`, and
-`SNN/Train.py`.
+The tracked training entry points are `FP-32/Train.py`, `INT8/Train.py`,
+`SNN/Train.py`, and `BNN/Train.py`.
 
 | File | Purpose |
 | --- | --- |
@@ -99,7 +97,7 @@ The training workflow differs by model:
 | `FP-32/` | Implemented: train the FP32 transformer with AdamW and save the epoch with the lowest validation loss. Defaults: 5 epochs, batch size 64, learning rate `3e-4`. | `streamlit_app/checkpoints/fp32.pt` |
 | `INT8/` | Implemented: map trained FP32 weights into explicit attention projections, dynamically quantize seven linear layers, evaluate, and export. | `streamlit_app/checkpoints/int8.pt` |
 | `SNN/` | Train with surrogate-gradient backpropagation through time. Save the epoch with the lowest validation loss. | `streamlit_app/checkpoints/snn.pt` |
-| `BNN/` | Planned: initialize suitable layers from FP32 weights and fine-tune the binary-weight architecture. | `streamlit_app/checkpoints/bnn.pt` |
+| `BNN/` | Initialize from FP32 and fine-tune binary Q/K/V projections. | `streamlit_app/checkpoints/bnn.pt` |
 
 ### Shared data and preprocessing
 
@@ -122,10 +120,10 @@ vocabularies are checked against the training split before being reused.
 
 | File/directory | Purpose |
 | --- | --- |
-| `streamlit_app/app.py` | Display sentiment predictions and FP32/INT8 heatmaps. |
+| `streamlit_app/app.py` | Render the learning path and sentiment model explorer. |
 | `streamlit_app/snn_views.py` | Display SNN neuron controls, activity charts, and temporal predictions. |
 | `streamlit_app/inference.py` | Cache and validate checkpoints and vocabulary, run CPU inference, and expose tensors without padding. |
-| `streamlit_app/checkpoints/` | Hold FP32, INT8, and SNN checkpoints and INT8 evaluation metrics. |
+| `streamlit_app/checkpoints/` | Hold all four checkpoints and exported INT8 and BNN evaluation metrics. |
 | `streamlit_app/requirements.txt` | Declare Streamlit, PyTorch, snnTorch, Altair, and pandas for inference and visualization. |
 | `streamlit_app/README.md` | Explain installation and how to launch the application. |
 
@@ -142,7 +140,7 @@ User text → same Vocabulary → token IDs → architecture + saved weights
 ```
 
 Training writes the learned weights to disk; Streamlit loads those files for
-FP32, INT8, and SNN. For each supported model, the app:
+FP32, INT8, SNN, and BNN. For each supported model, the app:
 
 1. Import its architecture and instantiate it with the settings used in training.
 2. Read its checkpoint. FP32 supports

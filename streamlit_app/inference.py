@@ -21,7 +21,7 @@ from data.preprocessing import (
 )
 
 CHECKPOINT_DIRECTORY = Path(__file__).resolve().parent / "checkpoints"
-SUPPORTED_MODELS = ("FP32", "INT8", "SNN")
+SUPPORTED_MODELS = ("FP32", "INT8", "SNN", "BNN")
 
 
 @dataclass
@@ -31,10 +31,10 @@ class LoadedModel:
     metadata: dict
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=3)
 def model_module(model_name: str):
     """Load model files under distinct names without changing `from model` imports."""
-    directory = {"FP32": "FP-32", "INT8": "INT8"}[model_name]
+    directory = {"FP32": "FP-32", "INT8": "INT8", "BNN": "BNN"}[model_name]
     name = f"ece425_{model_name.lower()}_model"
     spec = importlib.util.spec_from_file_location(name, PROJECT_ROOT / directory / "model.py")
     module = importlib.util.module_from_spec(spec)
@@ -74,6 +74,13 @@ def _load_cached(model_name, checkpoint_path, checkpoint_revision, vocabulary_pa
         config = metadata.get("quantization_config", {})
         if config.get("method") != "post_training_dynamic" or config.get("weight_dtype") != "qint8":
             raise ValueError("INT8 checkpoint must use post-training dynamic qint8 quantization.")
+    elif model_name == "BNN":
+        model, metadata = module.load_bnn_checkpoint(checkpoint_path)
+        config = metadata.get("binarization_config", {})
+        if config.get("method") != "binaryconnect_ste":
+            raise ValueError("BNN checkpoint must use BinaryConnect-style STE binarization.")
+        if tuple(config.get("binary_layers", ())) != ("q_proj", "k_proj", "v_proj"):
+            raise ValueError("BNN checkpoint must binarize q_proj, k_proj, and v_proj.")
     else:
         metadata = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
         validate_metadata(metadata)
@@ -128,9 +135,41 @@ def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=
         "ffn_hidden": outputs["ffn_hidden"][0, :count, :].cpu(),
         "metrics": {
             key: loaded.metadata[key]
-            for key in ("validation_accuracy", "test_accuracy", "state_size_ratio_vs_fp32")
+            for key in (
+                "validation_accuracy",
+                "test_accuracy",
+                "state_size_ratio_vs_fp32",
+                "estimated_deployment_size_ratio_vs_fp32",
+                "binary_weight_fraction",
+            )
             if loaded.metadata.get(key) is not None
         },
+        "binary_weights": (
+            {
+                "q": outputs["binary_q_weights"].cpu(),
+                "k": outputs["binary_k_weights"].cpu(),
+                "v": outputs["binary_v_weights"].cpu(),
+            }
+            if model_name == "BNN"
+            else None
+        ),
+        "binary_weight_stats": (
+            {
+                key: {
+                    "positive_fraction": float((weight > 0).float().mean().item()),
+                    "negative_fraction": float((weight < 0).float().mean().item()),
+                }
+                for key, weight in {
+                    "q": outputs["binary_q_weights"],
+                    "k": outputs["binary_k_weights"],
+                    "v": outputs["binary_v_weights"],
+                }.items()
+            }
+            if model_name == "BNN"
+            else None
+        ),
+        "bnn_config": loaded.metadata.get("binarization_config") if model_name == "BNN" else None,
+        "operation_type": loaded.metadata.get("operation_type"),
     }
 
 

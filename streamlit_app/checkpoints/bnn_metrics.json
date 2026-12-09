@@ -1,0 +1,64 @@
+{
+  "epoch": 5,
+  "train_loss": 0.44478537582275746,
+  "validation_loss": 0.43369813906146404,
+  "validation_accuracy": 0.8001484780994803,
+  "test_loss": 0.489552704019284,
+  "test_accuracy": 0.7660550458715596,
+  "model_config": {
+    "vocab_size": 6000,
+    "max_length": 32,
+    "embed_dim": 64,
+    "num_heads": 2,
+    "ff_dim": 128,
+    "num_layers": 1,
+    "num_classes": 2,
+    "dropout": 0.1
+  },
+  "binarization_config": {
+    "method": "binaryconnect_ste",
+    "weight_values": [
+      -1,
+      1
+    ],
+    "binary_layers": [
+      "q_proj",
+      "k_proj",
+      "v_proj"
+    ],
+    "ste_clip_value": 1.0,
+    "binary_during_forward": true,
+    "latent_weight_dtype": "float32",
+    "floating_components": [
+      "token_embedding",
+      "position_embedding",
+      "out_proj",
+      "linear1",
+      "linear2",
+      "classifier",
+      "layer_norm",
+      "softmax",
+      "residual_add"
+    ]
+  },
+  "class_labels": [
+    "negative",
+    "positive"
+  ],
+  "vocabulary_path": "data/vocabulary.json",
+  "vocabulary_sha256": "029e5391fd598c7a61d0b7e8fbe381254159be75a037ce645f5d9f18cd8e6c33",
+  "source_fp32_checkpoint": "D:\\ECE425\\Project\\ECE425-525-DeepLearning-Project\\streamlit_app\\checkpoints\\fp32.pt",
+  "source_fp32_epoch": 5,
+  "source_fp32_validation_accuracy": 0.8103934669636229,
+  "source_fp32_state_bytes": 1683699,
+  "training_state_bytes": 1685031,
+  "state_size_ratio_vs_fp32": 1.000791115276543,
+  "parameter_count": 419650,
+  "binary_weight_count": 12288,
+  "binary_weight_fraction": 0.029281544143929465,
+  "fp32_raw_parameter_bytes": 1678600,
+  "binary_qkv_theoretical_bytes": 1536,
+  "estimated_deployment_bytes": 1630984,
+  "estimated_deployment_size_ratio_vs_fp32": 0.9716335041105684,
+  "operation_type": "binary Q/K/V projections; FP32 remainder"
+}

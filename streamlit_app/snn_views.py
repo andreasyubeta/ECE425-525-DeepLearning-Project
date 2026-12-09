@@ -31,7 +31,6 @@ class SNNSelection:
 
 
 def snn_controls() -> SNNSelection | None:
-    st.header("SNN settings")
     paths = sorted(inference.CHECKPOINT_DIRECTORY.glob("snn*.pt"))
     if not paths:
         st.info(f"Train an SNN with `{TRAIN_COMMAND}` or add an `snn*.pt` checkpoint to the checkpoints directory.")
@@ -68,14 +67,14 @@ def snn_controls() -> SNNSelection | None:
     )
     beta = st.slider("Membrane decay β", 0.0, 1.0, step=0.01, key=keys["beta"])
     settings = NeuronSettings(timesteps=timesteps, threshold=threshold, beta=beta)
-    with st.expander("Trained and current settings"):
-        st.dataframe(pd.DataFrame(
-            [
-                ("Timesteps", trained.timesteps, settings.timesteps),
-                ("Firing threshold", trained.threshold, settings.threshold),
-                ("Membrane decay β", trained.beta, settings.beta),
-            ], columns=["Parameter", "Trained", "Current"],
-        ), hide_index=True)
+    st.caption("Trained and current settings")
+    st.dataframe(pd.DataFrame(
+        [
+            ("Timesteps", trained.timesteps, settings.timesteps),
+            ("Firing threshold", trained.threshold, settings.threshold),
+            ("Membrane decay β", trained.beta, settings.beta),
+        ], columns=["Parameter", "Trained", "Current"],
+    ), hide_index=True)
     if settings != trained:
         st.warning("Experimental settings differ from training and may reduce accuracy.")
     return SNNSelection(path, revision, loaded, settings)

@@ -59,18 +59,19 @@ class StreamlitSNNTests(unittest.TestCase):
     def test_controls_rerun_inference_but_view_changes_reuse_telemetry(self):
         with patch("streamlit_app.inference.CHECKPOINT_DIRECTORY", self.path.parent):
             app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
-            app.multiselect[0].set_value(["SNN"]).run()
+            app.multiselect(key="explorer_models").set_value(["SNN"]).run()
+            base_chart_count = len(app.get("vega_lite_chart"))
             app.text_area(key="snn_text").set_value("A wonderful movie!")
-            app.button[0].click().run()
+            next(button for button in app.button if button.label == "Submit").click().run()
             self.assertFalse(app.exception)
             self.assertFalse(app.error)
             initial = app.session_state["inference_results"]["SNN"]
-            self.assertEqual(len(app.get("vega_lite_chart")), 1)
+            self.assertEqual(len(app.get("vega_lite_chart")), base_chart_count + 1)
             with patch("streamlit_app.snn_views.run_snn_inference", side_effect=AssertionError("Unexpected rerun")):
                 for view in ("Membrane potential", "Attention co-activation", "Sparsity", "Temporal prediction", "Spike raster"):
                     app.radio(key="snn_view").set_value(view).run()
                     self.assertFalse(app.exception)
-                    self.assertEqual(len(app.get("vega_lite_chart")), 1)
+                    self.assertEqual(len(app.get("vega_lite_chart")), base_chart_count + 1)
             timesteps = next(slider for slider in app.slider if slider.label == "Timesteps")
             timesteps.set_value(1).run()
             self.assertFalse(app.exception)

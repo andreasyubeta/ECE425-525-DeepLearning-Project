@@ -7,9 +7,9 @@ Training and conversion automatically write metrics relative to the repository:
 | FP32 | `logs/fp32_efficiency.jsonl` | Training, including each epoch and validation |
 | INT8 | `logs/int8_efficiency.jsonl` | Conversion from FP32, optional validation/test evaluation, and export |
 | SNN | `logs/snn_efficiency.jsonl` | Training, including per-stage firing rates and sparsity |
-| BNN | `logs/bnn_efficiency.jsonl` | Reserved for its future training loop |
+| BNN | `streamlit_app/checkpoints/bnn_metrics.json` | Checkpoint evaluation and binary-weight metrics |
 
-Each actual run **replaces that model's previous file**, including when a run
+Each run using the shared logger **replaces that model's previous log**, including when a run
 fails during data preparation. It does not append past runs. Invalid command
 arguments are rejected before starting a run. Other models' files are preserved.
 Generated JSONL files are ignored by Git; this README is tracked.
@@ -66,7 +66,5 @@ conversion time and evaluation throughput describe those operations; they should
 not be interpreted as directly comparable training speed against FP32 epochs.
 Skipping evaluation leaves its loss/accuracy values `null` and creates no
 evaluation timing records.
-
-The BNN training file is reserved for a future entry point using the shared logger.
 
 Run the shared logger checks with `python3 -m unittest test_training_metrics -v`.
