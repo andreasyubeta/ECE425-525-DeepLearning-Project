@@ -259,11 +259,3 @@ We plan to begin with conventional token embeddings, and then convert them into 
 Neurons will accumulate input over time and then produce a spike after reaching a threshold value.  
 
 We plan to leverage the snnTorch library to implement the neurons 
-
-Attention will use spike-based query, key, and value representations 
-
-Instead of applying conventional softmax, the proposed strategy will be to calculate the token interactions from spike coincidences and aggregate the values. The model will process the inputs over simulation timesteps and then aggregate over time to find positive or negative sentiment prediction.  
-
-We plan to start with 2 and then move to 4 timesteps after developing the functional model.  
-
-WE will need to write a custom module to compute element-wise logical operations or binary matrix multiplications across sequence tokens over time.
