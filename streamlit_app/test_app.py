@@ -1,88 +1,117 @@
-"""Streamlit integration checks against the real FP32 and INT8 checkpoints."""
+"""Verify the shared-input explorer against the committed checkpoints."""
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
 APP_PATH = Path(__file__).with_name("app.py")
+CONVENTIONAL_MODELS = ("FP32", "INT8", "BNN")
+
+
+def run_variants(app):
+    next(button for button in app.button if button.label == "Run all variants").click().run()
 
 
 class StreamlitAppTests(unittest.TestCase):
-    def test_predictions_show_checkpoint_labels_and_probabilities(self):
+    def test_shared_sentence_shows_all_checkpoints_and_probability_tables(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
-        for model in ("fp32", "int8"):
-            app.text_area(key=f"{model}_text").set_value("A wonderful movie!")
-        app.button[0].click().run()
+        sentence = "A wonderful movie!"
+        app.text_area(key="shared_text").set_value(sentence)
+        run_variants(app)
         self.assertFalse(app.exception)
         self.assertFalse(app.error)
-        self.assertEqual(len(app.metric), 4)
-        for index, model in enumerate(("FP32", "INT8")):
-            result = app.session_state["inference_results"][model]
-            self.assertEqual(app.metric[index * 2].value, result["class_labels"][result["prediction"]].capitalize())
-            self.assertEqual(app.metric[index * 2 + 1].value, f"{result['confidence']:.1%}")
-            table = app.dataframe[index].value
+
+        results = app.session_state["inference_results"]
+        self.assertEqual(app.session_state["submitted_text"], sentence)
+        self.assertEqual(set(results), {*CONVENTIONAL_MODELS, "SNN"})
+        summary = next(frame.value for frame in app.dataframe if "Agrees with FP32" in frame.value)
+        self.assertEqual(list(summary["Variant"]), [*CONVENTIONAL_MODELS, "SNN"])
+        probability_tables = [frame.value for frame in app.dataframe if list(frame.value) == ["Class", "Probability"]]
+        self.assertEqual(len(probability_tables), 4)
+        for row, table in zip(summary.itertuples(index=False), probability_tables):
+            result = results[row.Variant]
+            self.assertEqual(row.Prediction, result["class_labels"][result["prediction"]].capitalize())
+            self.assertEqual(row.Confidence, f"{result['confidence']:.1%}")
             self.assertEqual(list(table["Class"]), ["Negative", "Positive"])
             self.assertEqual(list(table["Probability"]), [f"{float(p):.1%}" for p in result["probabilities"]])
 
-    def test_all_heatmaps_and_heads_reuse_submitted_results(self):
+    def test_all_heatmaps_heads_and_differences_reuse_submitted_results(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
-        for model in ("fp32", "int8"):
-            app.text_area(key=f"{model}_text").set_value("good " * 40)
-        app.button[0].click().run()
-        confidences = [metric.value for metric in app.metric if metric.label == "Confidence"]
-        with patch("streamlit_app.inference.run_inference", side_effect=AssertionError("Unexpected inference rerun")):
+        app.multiselect(key="intermediate_models").set_value(list(CONVENTIONAL_MODELS))
+        app.text_area(key="shared_text").set_value("good " * 40)
+        run_variants(app)
+        base_chart_count = len(app.get("vega_lite_chart"))
+        with patch("streamlit_app.sections.intermediate.run_inference", side_effect=AssertionError("Unexpected rerun")):
             for view in ("Attention scores", "Q", "K", "V", "FFN"):
-                app.radio[0].set_value(view).run()
+                app.radio(key="intermediate_view").set_value(view).run()
                 self.assertFalse(app.exception)
-                self.assertEqual(len(app.get("vega_lite_chart")), 2)
+                self.assertEqual(len(app.get("vega_lite_chart")), base_chart_count + len(CONVENTIONAL_MODELS))
                 if view != "FFN":
-                    app.radio[1].set_value(1).run()
+                    head = app.radio(key="intermediate_head")
+                    head.set_value(1 - head.value).run()
                     self.assertFalse(app.exception)
-                    self.assertEqual(len(app.get("vega_lite_chart")), 2)
-            app.radio[0].set_value("Prediction").run()
-        self.assertEqual([metric.value for metric in app.metric if metric.label == "Confidence"], confidences)
-
-    def test_blank_submission_clears_previous_results(self):
-        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
-        app.text_area(key="fp32_text").set_value("A good movie")
-        app.button[0].click().run()
-        self.assertEqual(len(app.metric), 2)
-        app.text_area(key="fp32_text").set_value("   ")
-        app.button[0].click().run()
+            app.toggle(key="intermediate_difference").set_value(True).run()
+            self.assertFalse(app.exception)
+            self.assertEqual(len(app.get("vega_lite_chart")), base_chart_count + len(CONVENTIONAL_MODELS))
+            self.assertEqual(
+                sum("Difference from FP32" in item.value for item in app.caption), 2,
+            )
+            app.radio(key="intermediate_view").set_value("Prediction").run()
         self.assertFalse(app.exception)
-        self.assertEqual(len(app.warning), 1)
-        self.assertFalse(app.metric)
+
+    def test_preset_sets_the_shared_sentence(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        app.selectbox(key="preset").set_value("Clearly negative").run()
+        text = app.text_area(key="shared_text").value
+        self.assertEqual(text, "a boring mess with terrible dialogue")
+        run_variants(app)
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["submitted_text"], text)
+        self.assertEqual(len(app.session_state["inference_results"]), 4)
+
+    def test_blank_submission_preserves_the_last_run(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        app.multiselect(key="intermediate_models").set_value(["FP32"])
+        app.text_area(key="shared_text").set_value("A good movie")
+        run_variants(app)
+        app.text_area(key="shared_text").set_value("   ")
+        run_variants(app)
+        self.assertFalse(app.exception)
+        self.assertTrue(any("Type a sentence or pick an example first" in item.value for item in app.warning))
+        self.assertEqual(app.session_state["submitted_text"], "A good movie")
+        self.assertEqual(set(app.session_state["inference_results"]), {"FP32"})
+
+    def test_missing_snn_checkpoint_shows_training_command(self):
+        with TemporaryDirectory() as directory, patch("streamlit_app.inference.CHECKPOINT_DIRECTORY", Path(directory)):
+            app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+            app.multiselect(key="intermediate_models").set_value(["SNN"])
+            app.text_area(key="shared_text").set_value("A good movie")
+            with patch("streamlit_app.snn_views.run_snn_inference") as inference:
+                run_variants(app)
+                inference.assert_not_called()
+        self.assertFalse(app.exception)
+        self.assertTrue(any("python -m SNN.Train" in item.value for item in app.info))
         self.assertEqual(app.session_state["inference_results"], {})
-
-    def test_unimplemented_snn_shows_availability_without_inference(self):
-        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
-        app.text_area(key="snn_text").set_value("A good movie")
-        with patch("streamlit_app.inference.run_inference") as inference:
-            app.button[0].click().run()
-            inference.assert_not_called()
-        self.assertFalse(app.exception)
-        self.assertEqual(len(app.info), 1)
-        self.assertFalse(app.metric)
 
     def test_failed_checkpoint_does_not_block_other_model(self):
         from streamlit_app.inference import load_model
 
-        def load_with_missing_fp32(name):
+        def load_with_missing_fp32(name, *args, **kwargs):
             if name == "FP32":
                 raise FileNotFoundError("FP32 checkpoint is missing")
-            return load_model(name)
+            return load_model(name, *args, **kwargs)
 
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
-        for model in ("fp32", "int8"):
-            app.text_area(key=f"{model}_text").set_value("A good movie")
+        app.multiselect(key="intermediate_models").set_value(["FP32", "INT8"])
+        app.text_area(key="shared_text").set_value("A good movie")
         with patch("streamlit_app.inference.load_model", side_effect=load_with_missing_fp32):
-            app.button[0].click().run()
+            run_variants(app)
         self.assertFalse(app.exception)
         self.assertEqual(len(app.error), 1)
         self.assertIn("checkpoint is missing", app.error[0].value)
-        self.assertEqual(len(app.metric), 2)
         self.assertEqual(set(app.session_state["inference_results"]), {"INT8"})
 
 

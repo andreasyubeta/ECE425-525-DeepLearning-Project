@@ -1,32 +1,15 @@
-# Streamlit application
+# Transformer Explorer
 
-Enter text in the **FP32** or **INT8** field and submit it to run the committed
-sentiment checkpoints on CPU. The app displays the predicted class, confidence,
-both class probabilities, and saved evaluation metrics. SNN and BNN fields show
-their availability status until those models and checkpoints are implemented.
-
-Use the sidebar to explore per-head attention weights, Q/K/V projection features,
-and feedforward hidden activations after ReLU. Heatmaps exclude padding; labels
-include token positions to preserve repeated words. Inputs use shared lowercase
-tokenization and at most 32 tokens. Longer inputs display a truncation notice.
-
-`inference.py` loads `checkpoints/fp32.pt`, `checkpoints/int8.pt`, and the shared
-`data/vocabulary.json` relative to the source files. It validates model settings,
-class labels, and vocabulary compatibility before returning predictions. The
-existing checkpoints use Windows line-ending hashes of the same committed
-vocabulary; those hashes are supported. New checkpoints use a formatting-independent
-mapping fingerprint. See the [preprocessing instructions](../data/README.md).
-
-Models are cached with `st.cache_resource` and refreshed on the next submission
-when the checkpoint or vocabulary file changes. Results and intermediate tensors
-are stored per session, so changing views or heads does not rerun inference.
-INT8 automatically selects a supported quantized CPU backend, including QNNPACK
-on installations where the default engine is `none`.
+In **Apply and Analyze**, type one sentence or choose a preset. Select FP32,
+INT8, BNN, or SNN and click **Run all variants**. The summary compares their
+sentiment predictions and confidence using the same sentence. FP32, INT8, and
+BNN show per-head attention, Q/K/V features, and feed-forward activations.
+With FP32 in the run, **Show difference from FP32** displays the differences
+for INT8 and BNN. The SNN has separate spiking activity charts.
 
 ## Run locally
 
-From the project root, create and activate a virtual environment, install the
-app dependencies, and start Streamlit:
+From the project root:
 
 ```bash
 python3 -m venv .venv
@@ -35,30 +18,47 @@ python -m pip install -r streamlit_app/requirements.txt
 python -m streamlit run streamlit_app/app.py
 ```
 
-Open http://localhost:8501 if your browser does not open automatically.
-Stop the app with **Ctrl+C** in the terminal.
+Open http://localhost:8501 if the browser does not open automatically.
 
-The committed weights and vocabulary are sufficient for inference. SST-2 and
-the `datasets` package are only needed for training/evaluation. If a checkpoint
-is missing or incompatible, the app displays an error for that model while the
-other model can still run. Restore its matching checkpoint and vocabulary to fix it.
+## Explore the spiking Transformer
 
-For later runs, activate the existing environment and start the app:
+Open **SNN settings** in Apply and Analyze. Select the included `snn.pt` or choose
+another `snn*.pt` file from `streamlit_app/checkpoints/`. The panel shows the
+checkpoint epoch and compares trained and active neuron settings. Once text has
+been submitted, adjusting timesteps, threshold, or membrane decay reruns that
+text. **Restore trained settings** restores the three values. Changes can affect
+accuracy. Each inference uses a private copy of the loaded model and keeps
+telemetry in the current session.
+
+- **Spike raster** shows the binary spike train for a selected token, layer,
+  sublayer, and range of neurons.
+- **Membrane potential** traces one neuron's pre- and post-reset voltage and
+  marks threshold and firing events.
+- **Attention co-activation** displays shared active query and key features for
+  each token pair. Choose a layer, head, and timestep. Cumulative and average
+  modes cover the steps from one through the selected timestep.
+- **Sparsity** shows padding-free spike counts, firing rates, the model parameter
+  count, and per-step and cumulative spikes.
+- **Temporal prediction** shows class probabilities as the readout accumulates
+  activity over the simulation.
+
+The displayed CPU latency includes telemetry collection. Inference uses dense
+PyTorch operations. To train a checkpoint, run `python -m SNN.Train` after
+installing [SNN training dependencies](../SNN/requirements.txt).
+See the [SNN development report](../SNN/README.md) for experiments and commands.
+
+## Checkpoints and tests
+
+The app validates the shared `data/vocabulary.json` against each checkpoint.
+Inference uses the committed files offline. SST-2 and `datasets` are needed for
+training and experimental evaluation. Checkpoint and vocabulary revisions refresh
+cached models. Changing a visualization reuses submitted results for that session.
+
+From the repository root:
 
 ```bash
-source .venv/bin/activate
-python -m streamlit run streamlit_app/app.py
-```
-
-## Verify
-
-From the repository root, these checks use the committed weights without downloading data:
-
-```bash
-python -m unittest data.test_vocabulary_compatibility streamlit_app.test_inference streamlit_app.test_app -v
+python -m unittest data.test_vocabulary_compatibility streamlit_app.test_inference streamlit_app.test_app streamlit_app.test_snn -v
 python -m unittest discover -s FP-32 -v
 python -m unittest discover -s INT8 -v
+python -m unittest discover -s BNN -v
 ```
-
-The integration tests cover predictions, all heatmaps and both heads, view
-persistence, empty submissions, unavailable models, and individual model errors.

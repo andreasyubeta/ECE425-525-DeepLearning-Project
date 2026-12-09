@@ -1,8 +1,11 @@
-import altair as alt
+"""Compare sentiment predictions and internal activations for one shared sentence."""
+
 import pandas as pd
 import streamlit as st
 
-from streamlit_app.inference import SUPPORTED_MODELS, run_inference
+from streamlit_app.charts import draw_heatmap
+from streamlit_app.inference import run_inference
+from streamlit_app.snn_views import show_snn_result, snn_controls, update_snn_inference
 
 MODEL_NAMES = ("FP32", "INT8", "BNN", "SNN")
 NUM_HEADS = 2
@@ -55,12 +58,13 @@ def use_preset():
 def run_all(text, model_names):
     results, errors = {}, {}
     for model_name in model_names:
-        if model_name not in SUPPORTED_MODELS:
+        if model_name == "SNN":
             continue
         try:
             results[model_name] = run_inference(model_name, text)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError) as error:
             errors[model_name] = str(error)
+    st.session_state.pop("snn_request", None)
     st.session_state["submitted_text"] = text
     st.session_state["submitted_models"] = list(model_names)
     st.session_state["inference_results"] = results
@@ -73,30 +77,6 @@ def matrix_for(view, head, result):
         return result ["ffn_hidden"]
     return result[view.lower()][head]
 
-
-def make_heatmap(matrix, row_labels, column_labels, x_title, y_title, show_column_labels, difference):
-    squares= []
-    for row_index, row_label in enumerate(row_labels):
-        for column_index, column_label in enumerate(column_labels):
-            squares.append({
-                "row": row_label,
-                "column": column_label,
-                "value": float(matrix[row_index][column_index])
-            })
-
-    if difference:
-        scale = alt.Scale(scheme="redblue", domainMid = 0)
-    else:
-        scale = alt.Scale(scheme = "viridis")
-
-    chart = alt.Chart(pd.DataFrame(squares)).mark_rect().encode(
-        x = alt.X("column:O", title = x_title, sort = list(column_labels), axis = alt.Axis(labels=show_column_labels)),
-        y = alt.Y("row:O", title = y_title, sort=list(row_labels)),
-        color = alt.Color("value:Q", scale = scale, title = "Value"),
-        tooltip = ["row", "column", alt.Tooltip("value:Q", format = ".3f")]  
-    ).properties(height = max(200,24 * len(row_labels)))
-
-    st.altair_chart(chart)
 
 def show_prediction(result):
     labels = result["class_labels"]
@@ -138,7 +118,11 @@ def show_view(view, head, result, baseline=None):
 
     if baseline is not None:
         st.caption("Difference from FP32: blue = higher, red = lower, white = unchanged.")
-    make_heatmap(matrix, token_labels, column_labels, x_title, y_title, show_column_labels, baseline is not None)
+    draw_heatmap(
+        matrix, token_labels, column_labels, x_title, y_title,
+        show_column_label=show_column_labels, difference=baseline is not None,
+        value_title="Difference" if baseline is not None else "Value",
+    )
 
 
 def show_summary(results):
@@ -157,17 +141,16 @@ def show_summary(results):
     st.dataframe(pd.DataFrame(rows), hide_index = True)
 
 def render():
-    st.header("Apply and Analyze", anchor ="intermediate")
-    st.write(
-        "Run one sentence through each variant at once. because they all read exactly the same text," \
-        " any diffrence you see comes from precision or neuron type, not from the input."
+    st.header("Apply and Analyze", anchor="intermediate")
+    st.write("Run the same sentence through each variant and compare what happens inside the Transformer.")
 
-    )
-    
     st.selectbox("Start from an example", options=list(PRESETS), key="preset", on_change=use_preset)
     with st.form("shared_input_form"):
         text = st.text_area("Sentence", key="shared_text", placeholder="Type a movie-review sentence here...")
-        selected_models = st.multiselect("Variants to compare", options=MODEL_NAMES, default=list(MODEL_NAMES))
+        selected_models = st.multiselect(
+            "Variants to compare", options=MODEL_NAMES, default=list(MODEL_NAMES),
+            key="intermediate_models",
+        )
         submitted = st.form_submit_button("Run all variants")
 
     if submitted:
@@ -176,47 +159,56 @@ def render():
         else:
             st.warning("Type a sentence or pick an example first.")
 
+    submitted_models = st.session_state.get("submitted_models", ())
+    snn_selection = None
+    if "SNN" in selected_models or "SNN" in submitted_models:
+        with st.expander("SNN settings"):
+            snn_selection = snn_controls()
+
     if "submitted_text" not in st.session_state:
         return
 
-    results = st.session_state["inference_results"]
-    st.markdown(f"**Input:** {st.session_state['submitted_text']}")
+    submitted_text = st.session_state["submitted_text"]
+    if "SNN" in submitted_models:
+        update_snn_inference(submitted_text, snn_selection)
+
+    saved = st.session_state["inference_results"]
+    results = {name: saved[name] for name in submitted_models if name in saved}
+    st.caption("Submitted sentence")
+    st.text(submitted_text)
     if any(result["truncated"] for result in results.values()):
-        st.caption("The input was cut off at the model's 32-token limit.")
+        st.caption("Long inputs were truncated to the relevant checkpoint's token limit.")
 
     for model_name, error in st.session_state["inference_errors"].items():
         st.error(f"Could not run {model_name}: {error}")
-    for model_name in st.session_state["submitted_models"]:
-        if model_name not in SUPPORTED_MODELS:
-            st.info(f"{model_name} will appear here once its model and checkpoint are ready.")
     if not results:
         return
 
     st.subheader("Apply: what each variant predicts")
     show_summary(results)
 
-    st.subheader("Analyze: what changes inside")
-    view_column, head_column, difference_column = st.columns(3)
-    view = view_column.radio("What to look at", options=VIEWS, key="intermediate_view")
-    head = head_column.radio("Attention head", options=range(NUM_HEADS), format_func=head_label,
-                             horizontal=True, disabled=view not in VIEWS_HEAD, key="intermediate_head")
-    show_difference = difference_column.toggle(
-        "Show difference from FP32", key="intermediate_difference",
-        disabled=view == "Prediction" or "FP32" not in results,
-        help="Subtracts FP32's values, so you see only what the variant changed.",
-    )
-    st.info(WHAT_TO_NOTICE[view], icon="💡")
+    conventional = [name for name in results if name != "SNN"]
+    if conventional:
+        st.subheader("Analyze: what changes inside")
+        view_column, head_column, difference_column = st.columns(3)
+        view = view_column.radio("What to look at", options=VIEWS, key="intermediate_view")
+        head = head_column.radio(
+            "Attention head", options=range(NUM_HEADS), format_func=head_label,
+            horizontal=True, disabled=view not in VIEWS_HEAD, key="intermediate_head",
+        )
+        show_difference = difference_column.toggle(
+            "Show difference from FP32", key="intermediate_difference",
+            disabled=view == "Prediction" or "FP32" not in results,
+            help="Subtracts FP32 values from the other conventional variants.",
+        )
+        st.info(WHAT_TO_NOTICE[view], icon="💡")
 
-    model_names = list(results)
-    for column, model_name in zip(st.columns(len(model_names)), model_names):
-        with column:
-            st.markdown(f"#### {model_name}")
-            use_baseline = show_difference and model_name != "FP32" and view != "Prediction"
-            show_view(view, head, results[model_name], results["FP32"] if use_baseline else None)
+        for column, model_name in zip(st.columns(len(conventional)), conventional):
+            with column:
+                st.markdown(f"#### {model_name}")
+                use_baseline = show_difference and model_name != "FP32" and view != "Prediction"
+                show_view(view, head, results[model_name], results.get("FP32") if use_baseline else None)
 
-    with st.expander("SNN settings"):
-        st.caption("SNN inference is not available yet.")
-        st.slider("Timesteps", min_value=1, max_value=8, value=2, disabled=True,
-                  help="How many simulation steps the spiking network runs")
-        st.slider("Threshold", min_value=0.1, max_value=2.0, value=1.0, disabled=True,
-                  help="The firing threshold for the spiking neurons")
+    if "SNN" in results:
+        st.subheader("Analyze SNN activity")
+        show_snn_result(results["SNN"])

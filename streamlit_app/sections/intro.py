@@ -57,7 +57,7 @@ VARIANTS = pd.DataFrame([
     {"Variant": "SNN", "What it is": "Spiking variant",
      "How it works": "Neurons pass information as on/off spikes over several timesteps, "
                      "like neurons in the brain.",
-     "Status": "Coming soon"},
+     "Status": "Ready"},
 ])
 
 
@@ -171,8 +171,8 @@ def render():
 
     st.subheader("Before you start")
     st.markdown(
-        "- **Use the same sentence for every variant.** Only the precision or neuron type changes "
-        "between them, so any difference in the output comes from that change and not from the text.\n"
+        "- **Use the same sentence for every variant.** This keeps the input fixed when comparing "
+        "models with different architectures or precision.\n"
         "- **Keep it short.** The model reads at most 32 tokens. Anything longer is cut off.\n"
         "- **Expect mistakes.** This is a deliberately small model (about 80% accuracy). Where it fails "
         "is part of what you'll investigate.\n"
