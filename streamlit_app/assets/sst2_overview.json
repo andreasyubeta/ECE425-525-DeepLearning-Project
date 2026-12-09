@@ -1,0 +1,109 @@
+{
+  "split_sizes": {
+    "train": 60614,
+    "validation": 6735,
+    "test": 872
+  },
+  "label_counts": {
+    "train": [
+      26736,
+      33878
+    ],
+    "validation": [
+      3044,
+      3691
+    ],
+    "test": [
+      428,
+      444
+    ]
+  },
+  "train_word_counts": {
+    "1": 3825,
+    "2": 6485,
+    "3": 6312,
+    "4": 4962,
+    "5": 4102,
+    "6": 3627,
+    "7": 3241,
+    "8": 2782,
+    "9": 2603,
+    "10": 2309,
+    "11": 2027,
+    "12": 1854,
+    "13": 1632,
+    "14": 1585,
+    "15": 1384,
+    "16": 1244,
+    "17": 1140,
+    "18": 1061,
+    "19": 951,
+    "20": 838,
+    "21": 779,
+    "22": 733,
+    "23": 663,
+    "24": 586,
+    "25": 516,
+    "26": 460,
+    "27": 413,
+    "28": 373,
+    "29": 299,
+    "30": 274,
+    "31": 252,
+    "32": 223,
+    "33": 213,
+    "34": 153,
+    "35": 138,
+    "36": 100,
+    "37": 84,
+    "38": 86,
+    "39": 51,
+    "40": 48,
+    "41": 48,
+    "42": 31,
+    "43": 28,
+    "44": 19,
+    "45": 22,
+    "46": 17,
+    "47": 8,
+    "48": 10,
+    "49": 8,
+    "50": 6,
+    "51": 6,
+    "52": 3
+  },
+  "examples": [
+    {
+      "Sentence": "reggio 's continual visual barrage is absorbing as well as thought-provoking .",
+      "Label": "positive"
+    },
+    {
+      "Sentence": "it 's another stale , kill-by-numbers flick , complete with blade-thin characters and terrible , pun-laden dialogue .",
+      "Label": "negative"
+    },
+    {
+      "Sentence": "light years / several warp speeds / levels and levels of dilithium crystals better than the pitiful insurrection .",
+      "Label": "positive"
+    },
+    {
+      "Sentence": "that 's a cheat .",
+      "Label": "negative"
+    },
+    {
+      "Sentence": "despite its title , punch-drunk love is never heavy-handed .",
+      "Label": "positive"
+    },
+    {
+      "Sentence": "even on those rare occasions when the narrator stops yammering , miller 's hand often feels unsure .",
+      "Label": "negative"
+    },
+    {
+      "Sentence": "a sequence of ridiculous shoot - 'em - up scenes .",
+      "Label": "negative"
+    },
+    {
+      "Sentence": "the very definition of the ` small ' movie , but it is a good stepping stone for director sprecher .",
+      "Label": "positive"
+    }
+  ]
+}
