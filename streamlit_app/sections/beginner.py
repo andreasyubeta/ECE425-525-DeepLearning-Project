@@ -144,28 +144,16 @@ def show_quantization():
 
     rows = []
     for index, (original, approx) in enumerate(zip(EXAMPLE_WEIGHTS,rounded), start = 1):
-        rows.append({
-    "Weight": f"w{index}",
-    "Representation": "Original FP32",
-    "Recovered value": float(original)
-})
-
-        rows.append({
-            "Weight": f"w{index}",
-            "Representation": f"{bits}-bit quantized",
-            "Recovered value": float(approx)
-        })
+        rows.append({"Weight": f"w{index}", "Version": "Original FP32", "Value": float(original)})
+        rows.append({"Weight": f"w{index}", "Version": f"Rounded to {bits} bits", "Value": float(approx)})
     chart = alt.Chart(pd.DataFrame(rows)).mark_bar().encode(
-    x=alt.X("Weight:N", sort=None, title=None),
-    xOffset="Representation:N",
-    y=alt.Y("Recovered value:Q", title="Weight value"),
-    color=alt.Color("Representation:N", title=None),
-    tooltip=[
-        alt.Tooltip("Weight:N", title="Weight"),
-        alt.Tooltip("Representation:N", title="Representation"),
-        alt.Tooltip("Recovered value:Q", title="Value used in computation", format=".4f"),
-    ],
-)
+        x=alt.X("Weight:N", sort=None, title=None),
+        xOffset="Version:N",
+        y=alt.Y("Value:Q"),
+        color=alt.Color("Version:N", title=None),
+        tooltip=["Weight", "Version", alt.Tooltip("Value:Q", format=".4f")],
+    )
+    st.altair_chart(chart)
 
     left, middle, right = st.columns(3)
     left.metric("Levels used", f"{2 * int(np.abs(levels).max()) + 1}")

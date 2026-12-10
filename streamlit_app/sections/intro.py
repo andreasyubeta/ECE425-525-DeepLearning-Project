@@ -135,7 +135,7 @@ def render():
     st.markdown(
         "A neural network is a large collection of stored numbers (**weights**) and the arithmetic done with them. "
         "Normally every weight is a 32-bit decimal number. **Model compression** asks how few bits, "
-        "and how simple the arithmetic a model can use before it stops making good decisions. "
+        "and how simple the arithmetic, a model can use before it stops making good decisions. "
         "Here we compare four versions of the same small sentiment transformer."
     )
 
