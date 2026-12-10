@@ -1,11 +1,15 @@
+"""Remember and Understand: the core ideas behind each variant and what each one costs to run."""
 
 import altair as alt
 import numpy as np
 import pandas as pd
 import streamlit as st
 
+from streamlit_app.inference import load_model
+from streamlit_app.snn_views import LOAD_ERRORS
 
 EXAMPLE_WEIGHTS = np.array([0.82, -0.47, 0.05, -1.10, 0.31, 0.64, -0.22, 0.97, -0.71, 0.13])
+EXAMPLE_TOKENS = 8   # a typical short review, used for the operation counts below
 
 QUIZZES = {
     "FP32": (
@@ -21,6 +25,12 @@ QUIZZES = {
             "How much each word focuses on every other word",
             "The model compares each query with every key to calculate attention weights.",
         ),
+        (
+            "Which part of our model holds the most parameters?",
+            ("The attention layers", "The token embedding table", "The classifier"),
+            "The token embedding table",
+            "It stores 64 numbers for each of 6,000 words: 384,000 of the model's 419,650 parameters.",
+        ),
     ),
     "INT8": (
         (
@@ -35,6 +45,12 @@ QUIZZES = {
             "The same trained model with different precisions",
             "INT8 rounds the FP32 linear weights after training.",
         ),
+        (
+            "Each INT8 weight is 4× smaller, so why is our INT8 model only about 6% smaller overall?",
+            ("INT8 adds extra layers", "The embedding table stays FP32", "Biases take most of the memory"),
+            "The embedding table stays FP32",
+            "Only the linear layers are quantized, and they hold under 8% of the parameters.",
+        ),
     ),
     "BNN": (
         (
@@ -43,6 +59,12 @@ QUIZZES = {
             "-1 or +1",
             "The binary linear layers use the sign of each weight.",
         ),
+        (
+            "What replaces multiplication in a binary-weight layer?",
+            ("Division", "Addition or subtraction", "A lookup table"),
+            "Addition or subtraction",
+            "x × (+1) = x and x × (−1) = −x, so each multiply becomes an add or a subtract.",
+        ),
     ),
     "SNN": (
         (
@@ -50,6 +72,13 @@ QUIZZES = {
             ("Every timestep", "Only when its input is negative", "When its membrane potential reaches the threshold"),
             "When its membrane potential reaches the threshold",
             "The neuron integrates its input, fires at the threshold, and then resets.",
+        ),
+        (
+            "Why does our SNN run slower than the other models on a normal CPU?",
+            ("Spikes need more memory", "The CPU computes every timestep in full, zeros included",
+             "SNNs cannot run on CPUs"),
+            "The CPU computes every timestep in full, zeros included",
+            "Its savings come from skipping silent neurons, which needs event-driven neuromorphic hardware.",
         ),
     ),
 }
@@ -72,6 +101,39 @@ def simulate_lif(input_current, leak, threshold):
             potential = 0.0
     return potentials, spikes
 
+
+def model_costs(model):
+    """Parameter memory, bit operations and validation accuracy for one trained checkpoint."""
+    loaded = load_model(model)
+    timesteps = loaded.model.config.neurons.timesteps if model == "SNN" else None
+    metrics = loaded.metrics_for(model, EXAMPLE_TOKENS, timesteps)
+    return metrics["deployment_bytes"], metrics["forward_bit_operations"], metrics["validation_accuracy"]
+
+
+def show_cost_card(model):
+    """Three numbers from the real checkpoint, compared with FP32."""
+    try:
+        memory, operations, accuracy = model_costs(model)
+        fp32_memory, fp32_operations, fp32_accuracy = model_costs("FP32")
+    except LOAD_ERRORS:
+        return
+    st.markdown(f"**{model} at a glance** (measured from the trained checkpoint)")
+    memory_column, operations_column, accuracy_column = st.columns(3)
+    memory_column.metric(
+        "Parameter memory", f"{memory / 1024**2:.2f} MiB",
+        delta=None if model == "FP32" else f"{memory / fp32_memory:.0%} of FP32", delta_color="off",
+    )
+    operations_column.metric(
+        f"Bit operations ({EXAMPLE_TOKENS}-token sentence)", f"{operations / 1e6:,.0f} M",
+        delta=None if model == "FP32" else f"{fp32_operations / operations:.1f}× fewer than FP32", delta_color="off",
+    )
+    accuracy_column.metric(
+        "Validation accuracy", f"{accuracy:.1%}" if accuracy is not None else "—",
+        delta=None if model == "FP32" or accuracy is None else f"{(accuracy - fp32_accuracy) * 100:+.1f} pts vs FP32",
+        delta_color="off",
+    )
+
+
 def show_basics():
     st.subheader("1. What a neural network is")
     st.markdown("A neural network is built from **neurons**. Each neuron multiplies its input by learned "
@@ -86,6 +148,37 @@ def show_basics():
 
         "A **layer** is many neurons side by side, and **training** means nudging every weight so the model's predictions get closer to the correct labels. Our model has about 420,000 weights. Every variant on this page changes *how those weights are stored or used*."
     )
+
+    st.markdown("#### What a model costs to run")
+    st.markdown(
+        "Every prediction costs two things: **memory** to store the weights, and **operations** to compute with them."
+    )
+    st.latex(r"\text{memory} = \sum_{\text{layers}} (\text{number of weights}) \times (\text{bits per weight}) \div 8")
+    st.latex(r"\text{MACs per linear layer} = L \times d_{in} \times d_{out}")
+    st.markdown(
+        "- **bits per weight**: 32 for FP32, 8 for INT8, 1 for a binary weight; dividing by 8 converts bits to bytes\n"
+        "- **MAC** (multiply-accumulate): one $w \\times x$ added to a running sum, the basic step of every neuron\n"
+        "- $L$: number of tokens in the sentence; $d_{in}, d_{out}$: the layer's input and output sizes\n"
+        "- **bit operations**: each MAC weighted by the bit widths involved, so an 8-bit MAC counts far less than a "
+        "32-bit one. It is a hardware-neutral way to compare the work each variant does.\n\n"
+        "Memory and operations are dominated by **different parts** of our model:"
+    )
+    st.dataframe(
+        pd.DataFrame([
+            {"Part": "Token embedding table", "Share of parameters": "91.5%",
+             "Share of operations": "0% (it is a lookup)"},
+            {"Part": "Q, K and V projections", "Share of parameters": "3.0%", "Share of operations": "33%"},
+            {"Part": "Attention scores (QKᵀ and ×V)", "Share of parameters": "0%", "Share of operations": "11%"},
+            {"Part": "Attention output", "Share of parameters": "1.0%", "Share of operations": "11%"},
+            {"Part": "Feed-forward network", "Share of parameters": "3.9%", "Share of operations": "44%"},
+        ]),
+        hide_index=True,
+    )
+    st.caption(
+        "Operation shares are for a 32-token sentence. Keep this table in mind: a technique that shrinks the "
+        "linear layers cuts most of the work but barely changes the model's size."
+    )
+
 
 def show_transformer():
     st.subheader("2. Looking inside the transformer")
@@ -118,6 +211,19 @@ def show_transformer():
             index=["not", "bad", "movie"], columns=["not", "bad", "movie"]
         )
     )
+
+    st.markdown("#### FP32: the baseline cost")
+    st.latex(r"\text{attention MACs} = 2 \times L^2 \times d")
+    st.markdown(
+        "- $L$: number of tokens; $d$: embedding size (64)\n"
+        "- the factor 2 counts both $QK^\\top$ and the multiplication by $V$\n\n"
+        "The linear layers grow in step with sentence length, but attention grows with its **square**: doubling "
+        "the sentence doubles the linear work and quadruples the attention work.\n\n"
+        "**Memory:** every one of the 419,650 parameters is a 32-bit float (4 bytes), about 1.6 MiB.\n\n"
+        "**Operations:** every MAC is a 32-bit floating-point multiply and add, the most expensive kind.\n\n"
+        "**Hardware:** FP32 runs on any CPU or GPU. It is the reference every other variant is measured against."
+    )
+    show_cost_card("FP32")
 
 def show_quantization():
     st.subheader("3. Number precision and quantization")
@@ -167,6 +273,21 @@ def show_quantization():
     middle.metric("Step size (scale)", f"{scale:.4f}")
     right.metric("Average rounding error", f"{np.abs(EXAMPLE_WEIGHTS - rounded).mean():.4f}")
 
+    st.markdown("#### What INT8 saves")
+    st.markdown(
+        "**Memory:** each quantized weight shrinks from 4 bytes to 1, a **4× saving** on the linear layers. "
+        "The embedding table stays FP32, though, and it holds over 90% of the parameters, so the whole model "
+        "is only about **6% smaller**.\n\n"
+        "**Operations:** an 8-bit integer multiply-accumulate is far cheaper than a 32-bit floating-point one. "
+        "On a 45 nm chip it costs about **0.23 pJ instead of 4.6 pJ**, roughly 20× less energy "
+        "(Horowitz, ISSCC 2014). Because the linear layers do most of the arithmetic, INT8 removes most of the "
+        "model's bit operations.\n\n"
+        "**Hardware:** INT8 is the most widely supported low-precision format: integer dot-product instructions "
+        "on modern CPUs (Intel VNNI, Arm dot-product), INT8 tensor cores on NVIDIA GPUs, and the neural "
+        "processing units in most phones. Our variant uses PyTorch dynamic quantization, which also rounds "
+        "the activations to 8 bits on the fly for each multiply."
+    )
+    show_cost_card("INT8")
 
 
 def show_binarization():
@@ -201,6 +322,21 @@ def show_binarization():
         }),
         hide_index=True,
     )
+
+    st.markdown("#### What binarizing saves")
+    st.markdown(
+        "**Memory:** a binary weight needs a single bit, a **32× saving** over FP32. Packed eight to a byte, "
+        "our 32,896 binary weights take only about **4 KB** instead of 128 KB. As with INT8, the FP32 embedding "
+        "table still dominates, so the whole model ends up about 8% smaller.\n\n"
+        "**Operations:** every multiply in a binary layer becomes an add or a subtract, which removes the "
+        "most expensive part of each MAC. If the activations were binarized too, a whole row of MACs collapses "
+        "into two very cheap bit operations, XNOR followed by a popcount, which can handle 64 weights in one "
+        "instruction. Our BNN keeps FP32 activations, so it uses additions and subtractions.\n\n"
+        "**Hardware:** ordinary CPUs and GPUs have no packed 1-bit arithmetic for this, so binary networks shine "
+        "on **FPGAs** and **custom chips (ASICs)** where XNOR and popcount units are cheap and tiny. The cost is "
+        "accuracy: forcing weights to ±1 throws away information, which is why the BNN needed fine-tuning."
+    )
+    show_cost_card("BNN")
 
 
 def show_spiking():
@@ -237,6 +373,25 @@ def show_spiking():
         "A constant input of 0.35 per timestep with β = 0.8. The potential climbs, crosses the red "
         "threshold (θ = 1.0), fires a spike (orange triangle) and resets to zero."
     )
+
+    st.markdown("#### Where an SNN saves, and where it doesn't")
+    st.latex(r"E_{\text{SNN}} \approx r \times T \times E_{\text{AC}} \qquad \text{vs.} \qquad E_{\text{ANN}} \approx E_{\text{MAC}}")
+    st.markdown(
+        "- $r$: firing rate, the fraction of timesteps a neuron spikes (about 11% in our SNN)\n"
+        "- $T$: timesteps (our SNN is trained with 4)\n"
+        "- $E_{\\text{AC}}$: energy of one addition, about 0.9 pJ; a spike only adds a weight, it never multiplies\n"
+        "- $E_{\\text{MAC}}$: energy of one FP32 multiply-accumulate, about 4.6 pJ\n\n"
+        "With $r \\approx 0.11$ and $T = 4$, each connection costs about 0.4 pJ instead of 4.6 pJ, roughly "
+        "**10× less compute energy**, as long as silent neurons are truly skipped.\n\n"
+        "**Memory:** an SNN saves no memory by itself. Our SNN stores FP32 weights, and with two encoder layers "
+        "it is slightly *larger* than the FP32 model.\n\n"
+        "**Operations:** the savings depend on sparsity. Every extra timestep repeats the work, so $T$ is a "
+        "direct trade between accuracy and cost.\n\n"
+        "**Hardware:** the savings need **neuromorphic chips** such as Intel Loihi 2, IBM TrueNorth or "
+        "SpiNNaker, which only do work when a spike arrives. On a normal CPU or GPU, every timestep is computed "
+        "in full, zeros included, so our SNN is actually the *slowest* variant in this app."
+    )
+    show_cost_card("SNN")
 
 def show_quiz_progress():
     with st.container(border=True, key="lesson-card-quiz-progress"):
