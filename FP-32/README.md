@@ -45,9 +45,35 @@ initialization and batch ordering; the shared data split keeps seed 42 so that
 all variants use the same training vocabulary. Validation runs after every epoch;
 the test split is kept out of training and checkpoint selection.
 
+## Three-epoch fine-tuning comparison
+
+Streamlit uses `streamlit_app/checkpoints/fp32_finetuned.pt`. This checkpoint
+starts from epoch 5 of `fp32.pt` and uses the same additional epoch count, seed,
+batch size, and learning rate as INT8. It uses FP32 weights throughout.
+The INT8 and BNN training commands use the original `fp32.pt` as their source.
+
+```sh
+OMP_NUM_THREADS=4 python FP-32/Train.py \
+  --init-checkpoint streamlit_app/checkpoints/fp32.pt \
+  --epochs 3 --learning-rate 0.0001 --device cpu
+```
+
+The fine-tuning checkpoint stores the source checkpoint's digest and epoch.
+The optimizer starts with fresh AdamW state, and the lowest validation loss
+selects the fine-tuned checkpoint. These runs write to
+`logs/fp32_finetuning_efficiency.jsonl` by default.
+
+The third additional epoch had the lowest validation loss (0.3827).
+
+| Checkpoint | SST-2 validation (6,735) | Held-out test (872) |
+| --- | ---: | ---: |
+| Original FP32 baseline | 81.04% | 78.33% |
+| FP32 after three additional epochs | 82.41% | 79.24% |
+| INT8 after three additional epochs | 82.32% | 79.24% |
+
 ## Training efficiency log
 
-Every run replaces `logs/fp32_efficiency.jsonl` with its current settings, data/setup
+Training from scratch replaces `logs/fp32_efficiency.jsonl` with its current settings, data/setup
 timings, per-epoch training and validation times, losses, accuracies, throughput,
 process peak memory, and checkpoint size. The final record reports total wall/CPU
 time and the best epoch. Failed or interrupted runs record their status and error.

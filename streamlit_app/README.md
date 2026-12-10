@@ -7,6 +7,10 @@ BNN show per-head attention, Q/K/V features, and feed-forward activations.
 With FP32 in the run, **Show difference from FP32** displays the differences
 for INT8 and BNN. The SNN has separate spiking activity charts.
 
+The app loads `fp32_finetuned.pt` for FP32 inference and heatmap comparisons.
+This checkpoint was fine-tuned for three epochs from `fp32.pt`, which remains
+the source checkpoint for INT8 and BNN training.
+
 ## Run locally
 
 From the project root:
@@ -22,6 +26,11 @@ Open http://localhost:8501 if the browser does not open automatically.
 
 ## Validation and deployment estimates
 
+The FP32, INT8, and BNN model cards show validation accuracy, weight precision,
+estimated parameter memory, parameter count, and estimated bit operations for
+one forward pass at the 32-token input limit. The cards and comparison table
+use the same bit-operation estimate with their respective input lengths.
+
 The comparison table appears after **Run all variants**. It shows validation
 accuracy, estimated parameter memory, and estimated forward bit operations for
 each model in the run.
@@ -30,12 +39,15 @@ each model in the run.
   SST-2 holdout (seed 42, 10% of GLUE's training split). The table uses the
   checkpoint's trained settings, including for SNN. The report matches by SHA-256
   and falls back to saved checkpoint metrics for other checkpoints.
-- **Parameter memory** counts the raw bytes for trainable weights and biases.
-  FP32 and SNN store FP32 parameters. INT8 stores the seven linear weight tensors
-  at eight bits, with the embeddings, biases, and normalization parameters in
-  FP32. The shipped BNN assumes packed one-bit weights in all seven linear
-  layers and an FP32 remainder. The
-  estimate excludes metadata, activations, and runtime allocation.
+- **Token embedding memory** counts the stored token embedding table. FP32 and SNN store
+  FP32 rows. INT8 stores signed bytes with one FP32 scale per row. The BNN stores
+  one sign bit per value. INT8 and BNN decode rows for the tokens in each input.
+- **Parameter memory** includes the token embedding table, weights, and biases. INT8 uses
+  eight-bit linear weights. The BNN estimate counts one bit per weight in all
+  seven binary linear layers. Its PyTorch checkpoint stores those linear
+  tensors in FP32 and uses their signs in forward. Position embeddings and
+  normalization parameters use FP32. Vocabulary storage, backend packing
+  overhead, activations, and other runtime allocations are outside the estimate.
 - **Forward bit operations** count the dense linear and attention multiply-accumulates
   for one sentence at the post-truncation token count. Each MAC costs the product
   of its operand widths plus its accumulator width. INT8 uses eight-bit operands
@@ -44,7 +56,8 @@ each model in the run.
   projection weights, and integer count widths sized for Q–K and count–V
   accumulation. SNN repeats the encoder at the current timestep count and runs
   the classifier once. The estimate excludes elementwise operations and SNN
-  neuron updates. Actual PyTorch CPU execution uses the framework's kernels.
+  neuron updates, embedding lookup, and decoding. Actual PyTorch CPU execution
+  uses the framework's kernels.
 
 With the training dependencies installed, regenerate the shared validation
 report from the repository root.
@@ -52,6 +65,25 @@ report from the repository root.
 ```bash
 python -m streamlit_app.evaluate_checkpoints
 ```
+
+## Model architecture recommender
+
+In **Evaluate and Create**, select one or more candidate models and set the
+parameter memory budget, energy budget per inference, and minimum throughput.
+Each slider rounds up the highest estimate among the selected models, so its
+range follows the model selection and hardware assumptions. A budget that
+exceeds the current range is capped while that range is active.
+The table shows which limits each model meets. Every model that meets all three
+limits gets a card, ordered by the selected ranking method.
+
+Choose a ranking method to favor validation accuracy, smaller parameter
+storage, lower estimated energy, higher estimated throughput, or a balance of
+accuracy and resource headroom. **Hardware assumptions and ranking** lets you
+change the target compute capacity and energy per modeled bit operation. The
+recommender projects compute energy and throughput from the 32-token forward
+estimate and uses the trained timesteps for SNN. Memory covers parameter
+storage and assumes packed BNN linear weights. Runtime overhead, working
+memory, data movement, and tokenizer storage are separate.
 
 ## Explore the spiking Transformer
 

@@ -55,8 +55,9 @@ trained using them. Reassigning IDs changes which embedding row a token uses.
 New checkpoints store a SHA-256 of the canonical token-to-ID mapping, independent
 of JSON whitespace, ordering, or line endings. `load_checkpoint_vocabulary()`
 verifies it before inference and also accepts older byte hashes with either LF
-or CRLF line endings. The committed FP32 and INT8 checkpoints use the CRLF hash
-of the committed vocabulary; their token IDs are compatible without retraining.
+or CRLF line endings. FP32, INT8, BNN, and SNN share the committed token IDs.
+INT8 and BNN learn separate token tables from the same FP32 initialization and
+store their rows in compact formats.
 `data/load_sst2.py` remains available for callers that only need dataset splits.
 
 Run the offline checks with:

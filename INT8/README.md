@@ -1,22 +1,19 @@
 # INT8 sentiment transformer
 
-This directory contains the post-training INT8 version of the project's FP32
-SST-2 sentiment transformer. It uses the **same vocabulary, sequence length,
+This directory contains the INT8 version of the project's FP32 SST-2 sentiment
+transformer. It uses the **same vocabulary, sequence length,
 embedding dimension, attention-head count, FFN width, pooling rule, and two-class
 classifier** as FP32.
 
 ## Quantization approach
 
-The shipped INT8 checkpoint starts from epoch 5 of the FP32 model, which was
-trained from scratch on 60,614 GLUE SST-2 examples. The INT8 stage is a
-post-training conversion with **zero additional training or fine-tuning epochs**.
-PyTorch determines the activation quantization parameters dynamically from the
-inputs to each quantized linear layer, so the conversion stage uses the source
-weights and requires no calibration dataset. The original conversion's elapsed
-time is unavailable. A separate evaluation of the shipped INT8 checkpoint
-measured **81.04% accuracy** on the shared 6,735-example SST-2 validation holdout.
-[Source FP32 training](../FP-32/README.md#training-of-the-shipped-checkpoint) ·
-[Shared validation report](../streamlit_app/checkpoints/validation_metrics.json)
+The INT8 model starts from epoch 5 of the FP32 model. Each of the 6,000 learned
+token rows is converted to 64 signed bytes using symmetric quantization with
+one FP32 scale per row. During fine-tuning, the forward pass uses those rounded
+values and the straight-through estimator sends gradients to latent FP32
+embedding weights. The rest of the transformer uses FP32 during optimization.
+Export stores the byte table and row scales. Inference decodes only the chosen
+rows as FP32 and returns zeros for padding. [Source FP32 training](../FP-32/README.md#training-of-the-shipped-checkpoint)
 
 The original PyTorch `MultiheadAttention` Q/K/V projection tensor is split into explicit
 `q_proj`, `k_proj`, and `v_proj` Linear layers, while the original attention
@@ -24,7 +21,7 @@ output projection, two FFN Linear layers, and classifier are mapped directly.
 Before quantization, this explicit implementation is numerically equivalent to
 the FP32 encoder in evaluation mode.
 
-Post-training dynamic INT8 quantization is then applied to these Linear layers:
+Each inference export applies dynamic INT8 quantization to these linear layers:
 
 - Q projection
 - K projection
@@ -34,10 +31,10 @@ Post-training dynamic INT8 quantization is then applied to these Linear layers:
 - FFN 128 -> 64
 - sentiment classifier 64 -> 2
 
-Their weights are stored as `qint8`. Dynamic quantized Linear modules accept and
-return floating tensors, so embeddings, attention score matrix multiplication,
-softmax, residual addition, LayerNorm, positional embeddings, and mean pooling
-remain floating-point.
+Their weights are stored as `qint8`. PyTorch chooses activation quantization
+parameters inside the linear operators at runtime. Looked-up token vectors,
+position embeddings, attention score products, softmax, residuals, LayerNorm,
+and mean pooling use FP32.
 
 > PyTorch is migrating quantization development toward TorchAO. The eager
 > `torch.ao.quantization.quantize_dynamic` API is used here because it is simple,
@@ -45,34 +42,54 @@ remain floating-point.
 > later targets production deployment, migrating the conversion function to
 > TorchAO is recommended.
 
-## Convert and evaluate
+## Fine-tune and evaluate
 
 Run from the repository root after the FP32 checkpoint exists:
 
 ```bash
-python INT8/Train.py
+OMP_NUM_THREADS=4 python INT8/Train.py --epochs 3 --learning-rate 0.0001
 ```
 
-This will:
+The trainer evaluates the converted model before training, fine-tunes with
+AdamW and supervised cross-entropy, and evaluates a packed export after each
+epoch. It selects the export with the lowest validation loss, evaluates it on
+the labeled test set, and writes `streamlit_app/checkpoints/int8.pt` and
+`int8_metrics.json`. Run `python -m streamlit_app.evaluate_checkpoints` to
+refresh the comparison report after replacing a shipped checkpoint.
 
-1. load the trained FP32 checkpoint;
-2. map its weights into the explicit INT8-ready architecture;
-3. quantize all explicit Linear layers to qint8;
-4. evaluate the shared SST-2 validation and test splits;
-5. save `streamlit_app/checkpoints/int8.pt`; and
-6. save lightweight UI metrics to `streamlit_app/checkpoints/int8_metrics.json`.
-
-To convert without downloading/evaluating SST-2:
+Use `--epochs 0` to convert and evaluate without fine-tuning. To convert
+without loading SST-2:
 
 ```bash
 python INT8/Train.py --skip-evaluation
 ```
 
-Every conversion replaces `logs/int8_efficiency.jsonl`. It records conversion,
-data preparation, evaluation, and export timings, evaluation throughput and
-loss/accuracy, memory, parameter count, and checkpoint/model-state sizes.
+Every run replaces `logs/int8_efficiency.jsonl`. It records conversion,
+fine-tuning, evaluation and export timings, epoch metrics, memory, parameter
+count, and checkpoint/model-state sizes.
 `--skip-evaluation` leaves evaluation metrics unset. Use `--log-file PATH` to
 choose a different replace-on-run file. See [log format and measurement details](../logs/README.md).
+
+## Measured results
+
+The shipped run used all 60,614 training examples, batch size 64, seed 42,
+and three epochs at learning rate 0.0001. Fine-tuning took about 32 seconds on
+an Apple arm64 CPU with four PyTorch threads, including the initial validation
+and per-epoch export and validation. Epoch 3 had the lowest validation loss.
+
+| Check | Examples | Loss | Accuracy |
+| --- | ---: | ---: | ---: |
+| Packed export before fine-tuning | 6,735 | 0.4076 | 81.01% |
+| Selected export validation | 6,735 | 0.3819 | 82.32% |
+| Held-out labeled test | 872 | 0.4416 | 79.24% |
+
+The table uses **408,000 bytes (398.4 KiB)**, including 24,000 bytes of row
+scales. That is 73.4% smaller than the 1,536,000-byte FP32 token table.
+Estimated model parameter storage is **451,912 bytes (441.3 KiB)**, down
+73.1% from the FP32 model. The serialized model state is 452.7 KiB.
+Parameter storage excludes vocabulary, runtime buffers, and backend packing
+overhead for the linear layers. [Run metrics](../streamlit_app/checkpoints/int8_metrics.json) ·
+[Shared validation report](../streamlit_app/checkpoints/validation_metrics.json)
 
 ## Streamlit-facing outputs
 
@@ -112,20 +129,22 @@ Token labels for the heatmaps should be obtained from the shared
 
 - validation/test loss and accuracy;
 - model configuration;
-- quantization method and list of quantized layers;
+- linear quantization, token storage format, and fine-tuning settings;
 - class-label order;
 - shared vocabulary path and SHA-256 checksum;
 - source FP32 epoch/accuracy;
 - serialized FP32 and INT8 model-state sizes; and
 - INT8/FP32 state-size ratio.
 
-The JSON metrics file makes the non-interactive performance/model-size metrics
-easy for Streamlit to display without loading SST-2.
+The JSON metrics file also records the measured accuracy and storage for
+offline inspection.
 
 ## Loading for inference
 
 ```python
-from model import load_int8_checkpoint
+import torch
+
+from INT8.model import load_int8_checkpoint
 from data.preprocessing import Vocabulary
 
 model, checkpoint = load_int8_checkpoint("streamlit_app/checkpoints/int8.pt")

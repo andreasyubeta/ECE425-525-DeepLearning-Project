@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 from io import BytesIO
 import hashlib
 import json
 import math
 from pathlib import Path
 import sys
+from time import perf_counter
 
 import torch
 from torch import nn
@@ -19,21 +21,23 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from data.preprocessing import (
-    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, prepare_data,
+    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, PAD_ID, VOCAB_SIZE, prepare_data,
     vocabulary_fingerprint, load_checkpoint_vocabulary,
 )
 from BNN.model import (
     EMBED_DIM, FF_DIM, NUM_HEADS, STE_CLIP_VALUE, BNNSentimentTransformer,
-    build_bnn_from_fp32_checkpoint, load_bnn_checkpoint,
+    BinaryTrainingEmbedding, build_bnn_from_fp32_checkpoint,
 )
+from quantized_embeddings import PackedBinaryEmbedding, token_embedding_storage_bytes
 from training_data import SST2Dataset, save_checkpoint
 
 DEFAULT_FP32_CHECKPOINT = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "fp32.pt"
 DEFAULT_BNN_CHECKPOINT = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "bnn.pt"
 DEFAULT_METRICS_PATH = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "bnn_metrics.json"
 BATCH_SIZE = 64
-NUM_EPOCHS = 5
-LEARNING_RATE = 1e-4
+NUM_EPOCHS = 12
+LEARNING_RATE = 2e-4
+EMBEDDING_LATENT_SCALE = 0.1
 
 
 def evaluate(model, data_loader, loss_function, device):
@@ -62,6 +66,8 @@ def serialized_bytes(value) -> int:
 def deployment_memory_estimate(model: BNNSentimentTransformer) -> dict[str, int | float]:
     """Count one bit per deployed binary weight and four bytes per FP32 parameter."""
     binary_parameter_names = {f"{name}.weight" for name in model.binary_layers}
+    if isinstance(model.token_embedding, BinaryTrainingEmbedding):
+        binary_parameter_names.add("token_embedding.weight")
     total_params = 0
     binary_weight_count = 0
     nonbinary_count = 0
@@ -117,7 +123,7 @@ def train(
     )
     if source.get("vocabulary_sha256"):
         load_checkpoint_vocabulary(source, DEFAULT_VOCABULARY_PATH)
-    dataset, vocabulary = prepare_data()
+    dataset, vocabulary = prepare_data(vocabulary_path=DEFAULT_VOCABULARY_PATH)
     vocabulary_sha256 = vocabulary_fingerprint(DEFAULT_VOCABULARY_PATH)
 
     train_loader = DataLoader(
@@ -127,6 +133,12 @@ def train(
     validation_loader = DataLoader(SST2Dataset(dataset["validation"], vocabulary), batch_size=batch_size)
     test_loader = DataLoader(SST2Dataset(dataset["test"], vocabulary), batch_size=batch_size)
 
+    # Shrink the latent values to facilitate sign changes while preserving the
+    # exact +/-1 rows obtained by converting the original FP32 embedding.
+    model.token_embedding = BinaryTrainingEmbedding.from_pretrained(
+        model.token_embedding.weight.detach() * EMBEDDING_LATENT_SCALE,
+        freeze=False, padding_idx=PAD_ID,
+    )
     model = model.to(device)
     loss_function = nn.CrossEntropyLoss()
     optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
@@ -137,6 +149,7 @@ def train(
     print(f"Training examples: {len(train_loader.dataset)}", flush=True)
     print(f"Validation examples: {len(validation_loader.dataset)}", flush=True)
     print(f"Device: {device} | BNN checkpoint: {bnn_checkpoint}", flush=True)
+    training_start = perf_counter()
     initial_loss, initial_accuracy = evaluate(model, validation_loader, loss_function, device)
     print(f"Before fine-tuning | Val Loss: {initial_loss:.4f} | Val Accuracy: {initial_accuracy:.2%}", flush=True)
     source_state_bytes = serialized_bytes(source["model_state_dict"])
@@ -170,6 +183,9 @@ def train(
             best_validation_loss = validation_loss
             memory = deployment_memory_estimate(model)
             training_state_bytes = serialized_bytes(model.state_dict())
+            best_model = deepcopy(model).cpu().eval()
+            best_model.token_embedding = PackedBinaryEmbedding.from_weight(best_model.token_embedding.weight)
+            export_state_bytes = serialized_bytes(best_model.state_dict())
             metadata = {
                 "epoch": epoch,
                 "train_loss": train_loss,
@@ -203,9 +219,15 @@ def train(
                     "binary_during_forward": True,
                     "latent_weight_dtype": "float32",
                     "floating_components": [
-                        "token_embedding", "position_embedding", "biases", "activations",
+                        "position_embedding", "biases", "activations",
                         "attention_matmuls", "layer_norm", "softmax", "residual_add", "mean_pooling",
                     ],
+                },
+                "token_embedding_config": {
+                    "format": "packed_binary_sign", "weight_bits": 1,
+                    "storage_bytes": token_embedding_storage_bytes(best_model.token_embedding),
+                    "fine_tuning_method": "clipped_straight_through",
+                    "latent_initialization_scale": EMBEDDING_LATENT_SCALE,
                 },
                 "class_labels": source.get("class_labels", ["negative", "positive"]),
                 "vocabulary_path": "data/vocabulary.json",
@@ -216,34 +238,29 @@ def train(
                 "source_fp32_validation_accuracy": source.get("validation_accuracy"),
                 "source_fp32_state_bytes": source_state_bytes,
                 "training_state_bytes": training_state_bytes,
-                # Actual training checkpoint remains FP32 because STE optimization needs latent weights.
-                "state_size_ratio_vs_fp32": training_state_bytes / source_state_bytes,
+                "export_state_bytes": export_state_bytes,
+                "state_size_ratio_vs_fp32": export_state_bytes / source_state_bytes,
                 **memory,
-                "operation_type": "binary weights in all seven linear layers; FP32 activations and attention",
+                "operation_type": "binary token embeddings and seven linear layers; FP32 activations and attention",
             }
-            save_checkpoint(bnn_checkpoint, model, **metadata)
-            print(f"Saved best BNN checkpoint (epoch {epoch}).", flush=True)
+            print(f"Selected BNN epoch {epoch} so far.", flush=True)
 
-    # Reload best epoch before test evaluation.
-    best_model, checkpoint = load_bnn_checkpoint(bnn_checkpoint)
+    metadata["training_config"]["wall_seconds"] = perf_counter() - training_start
     best_model = best_model.to(device)
     test_loss, test_accuracy = evaluate(best_model, test_loader, loss_function, device)
-    checkpoint["test_loss"] = test_loss
-    checkpoint["test_accuracy"] = test_accuracy
-    checkpoint["test_examples"] = len(test_loader.dataset)
-    del checkpoint["model_state_dict"]
-    save_checkpoint(bnn_checkpoint, best_model, **checkpoint)
+    metadata.update(test_loss=test_loss, test_accuracy=test_accuracy, test_examples=len(test_loader.dataset))
+    save_checkpoint(bnn_checkpoint, best_model, **metadata)
 
     metrics_path.parent.mkdir(parents=True, exist_ok=True)
-    metrics_path.write_text(json.dumps(checkpoint, indent=2) + "\n", encoding="utf-8")
+    metrics_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
 
-    print(f"Best validation loss: {checkpoint['validation_loss']:.4f}")
-    print(f"Best validation accuracy: {checkpoint['validation_accuracy']:.2%}")
+    print(f"Best validation loss: {metadata['validation_loss']:.4f}")
+    print(f"Best validation accuracy: {metadata['validation_accuracy']:.2%}")
     print(f"BNN test accuracy: {test_accuracy:.2%}")
     print(
         "Estimated deployment parameter storage: "
-        f"{checkpoint['estimated_deployment_bytes'] / 1024:.1f} KiB "
-        f"({checkpoint['estimated_deployment_size_ratio_vs_fp32']:.1%} of FP32 raw parameter bytes)"
+        f"{metadata['estimated_deployment_bytes'] / 1024:.1f} KiB "
+        f"({metadata['estimated_deployment_size_ratio_vs_fp32']:.1%} of FP32 raw parameter bytes)"
     )
     print(f"Weights saved to: {bnn_checkpoint}")
     print(f"Metrics JSON: {metrics_path}")

@@ -1,21 +1,21 @@
 {
   "validation_examples": 6735,
   "checkpoints": {
-    "fp32.pt": {
-      "sha256": "448e1ba6bb61d8c4a544494d16be4fe559a7599d68c33e79b62df5951a36b070",
-      "validation_correct": 5458
+    "fp32_finetuned.pt": {
+      "sha256": "749399981b86626db6c4212d5423d73ffd1767c4bdab0b3da34dae06e3c56252",
+      "validation_correct": 5550
     },
     "int8.pt": {
-      "sha256": "aae1101bd3c78ebb15d93cc8018a750ffe11d7ecbad9c7486348209504ce60f7",
-      "validation_correct": 5458
+      "sha256": "9c9583c298d0964852faf918b650c35bb6dd1d5fc8368ca8a1f828c3b9c57319",
+      "validation_correct": 5544
     },
     "snn.pt": {
       "sha256": "af1c193b1ce4bbe00cd3d4c21ef6a02d5c97b16d603b92d8e9aea9332c313fd4",
       "validation_correct": 5523
     },
     "bnn.pt": {
-      "sha256": "b350df7b046a3c4df13fa50ab55f4657d6b79d23ed233cd04a8e21472fcd5a1f",
-      "validation_correct": 5430
+      "sha256": "e21f2c59b4680f00c479f139104c796a8df95abff0549596209382ca2c11a3cd",
+      "validation_correct": 5697
     }
   }
 }

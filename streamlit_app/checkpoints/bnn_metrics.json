@@ -1,11 +1,11 @@
 {
   "epoch": 12,
-  "train_loss": 0.4187581029062038,
-  "validation_loss": 0.41388082033453294,
-  "validation_accuracy": 0.8062360801781737,
+  "train_loss": 0.3335212905908971,
+  "validation_loss": 0.3530090601336275,
+  "validation_accuracy": 0.845879732739421,
   "validation_examples": 6735,
-  "initial_validation_loss": 5.746781106196958,
-  "initial_validation_accuracy": 0.6418708240534521,
+  "initial_validation_loss": 6.285146667803316,
+  "initial_validation_accuracy": 0.6062360801781738,
   "training_config": {
     "epochs": 12,
     "batch_size": 64,
@@ -14,10 +14,11 @@
     "split_seed": 42,
     "val_fraction": 0.1,
     "train_examples": 60614,
-    "device": "cpu"
+    "device": "cpu",
+    "wall_seconds": 103.93065766600193
   },
-  "test_loss": 0.49462057527052156,
-  "test_accuracy": 0.7580275229357798,
+  "test_loss": 0.43384988619646897,
+  "test_accuracy": 0.8038990825688074,
   "model_config": {
     "vocab_size": 6000,
     "max_length": 32,
@@ -47,7 +48,6 @@
     "binary_during_forward": true,
     "latent_weight_dtype": "float32",
     "floating_components": [
-      "token_embedding",
       "position_embedding",
       "biases",
       "activations",
@@ -57,6 +57,13 @@
       "residual_add",
       "mean_pooling"
     ]
+  },
+  "token_embedding_config": {
+    "format": "packed_binary_sign",
+    "weight_bits": 1,
+    "storage_bytes": 48000,
+    "fine_tuning_method": "clipped_straight_through",
+    "latent_initialization_scale": 0.1
   },
   "class_labels": [
     "negative",
@@ -70,14 +77,15 @@
   "source_fp32_validation_accuracy": 0.8103934669636229,
   "source_fp32_state_bytes": 1683699,
   "training_state_bytes": 1685031,
-  "state_size_ratio_vs_fp32": 1.000791115276543,
+  "export_state_bytes": 197095,
+  "state_size_ratio_vs_fp32": 0.11706070978244924,
   "parameter_count": 419650,
-  "binary_weight_count": 32896,
-  "binary_weight_fraction": 0.07838913380197784,
+  "binary_weight_count": 416896,
+  "binary_weight_fraction": 0.9934373882997736,
   "fp32_raw_parameter_bytes": 1678600,
-  "packed_binary_weight_bytes": 4112,
-  "estimated_deployment_bytes": 1551128,
-  "estimated_deployment_size_ratio_vs_fp32": 0.924060526629334,
-  "operation_type": "binary weights in all seven linear layers; FP32 activations and attention",
+  "packed_binary_weight_bytes": 52112,
+  "estimated_deployment_bytes": 63128,
+  "estimated_deployment_size_ratio_vs_fp32": 0.037607530084594304,
+  "operation_type": "binary token embeddings and seven linear layers; FP32 activations and attention",
   "test_examples": 872
 }
