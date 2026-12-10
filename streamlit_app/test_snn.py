@@ -81,6 +81,15 @@ class StreamlitSNNTests(unittest.TestCase):
             summary = next(frame.value for frame in app.dataframe if "Confidence" in frame.value)
             self.assertEqual(list(summary["Variant"]), ["SNN"])
             self.assertEqual(summary["Confidence"].iloc[0], f"{current['confidence']:.1%}")
+            before = initial["evaluation"]
+            after = current["evaluation"]
+            self.assertLess(after["forward_bit_operations"], before["forward_bit_operations"])
+            self.assertEqual(after["deployment_bytes"], before["deployment_bytes"])
+            self.assertEqual(after["validation_accuracy"], before["validation_accuracy"])
+            estimates = next(frame.value for frame in app.dataframe if "SNN timesteps" in frame.value)
+            self.assertEqual(estimates["SNN timesteps"].iloc[0], "1")
+            self.assertEqual(estimates["Forward bit ops (est.)"].iloc[0], f"{after['forward_bit_operations']:,}")
+            self.assertEqual(estimates["Validation accuracy"].iloc[0], "Unavailable")
             self.assertTrue(any("Experimental settings" in item.value for item in app.warning))
             second_session = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
             self.assertEqual(next(s.value for s in second_session.slider if s.label == "Timesteps"), 4)

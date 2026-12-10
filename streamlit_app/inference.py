@@ -5,7 +5,6 @@ from dataclasses import dataclass
 from functools import lru_cache
 import importlib.util
 from pathlib import Path
-import statistics
 import sys
 import time
 from typing import Any
@@ -21,6 +20,10 @@ from data.preprocessing import (
     DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, Vocabulary, load_checkpoint_vocabulary,
 )
 
+from streamlit_app.metrics import (
+    VALIDATION_REPORT, checkpoint_validation, deployment_parameter_bytes, forward_bit_operations,
+)
+
 CHECKPOINT_DIRECTORY = Path(__file__).resolve().parent / "checkpoints"
 SUPPORTED_MODELS = ("FP32", "INT8", "SNN", "BNN")
 
@@ -30,6 +33,18 @@ class LoadedModel:
     model: Any
     vocabulary: Vocabulary
     metadata: dict
+    evaluation: dict
+
+    def metrics_for(self, model_name: str, tokens: int, timesteps: int | None = None) -> dict:
+        return {
+            **self.evaluation,
+            "forward_bit_operations": forward_bit_operations(
+                model_name, self.metadata["model_config"], tokens, timesteps,
+                binary_layers=self.model.binary_layers if model_name == "BNN" else (),
+            ),
+            "tokens": tokens,
+            "timesteps": timesteps,
+        }
 
 
 @lru_cache(maxsize=3)
@@ -62,13 +77,21 @@ def validate_metadata(metadata: dict) -> None:
         raise ValueError("Checkpoint must provide two distinct class labels.")
 
 
+def _with_checkpoint_metrics(model_name, model, vocabulary, metadata, checkpoint_path):
+    evaluation = checkpoint_validation(Path(checkpoint_path), metadata)
+    evaluation["deployment_bytes"] = deployment_parameter_bytes(model_name, model, metadata)
+    return LoadedModel(model.cpu().eval(), vocabulary, metadata, evaluation)
+
+
 @st.cache_resource(show_spinner="Loading sentiment model…")
-def _load_cached(model_name, checkpoint_path, checkpoint_revision, vocabulary_path, vocabulary_revision):
+def _load_cached(
+    model_name, checkpoint_path, checkpoint_revision, vocabulary_path, vocabulary_revision, validation_revision,
+):
     if model_name == "SNN":
         from SNN.checkpoint import load_checkpoint
 
         model, vocabulary, metadata = load_checkpoint(checkpoint_path, vocabulary_path)
-        return LoadedModel(model=model, vocabulary=vocabulary, metadata=metadata)
+        return _with_checkpoint_metrics(model_name, model, vocabulary, metadata, checkpoint_path)
     module = model_module(model_name)
     if model_name == "INT8":
         model, metadata = module.load_int8_checkpoint(checkpoint_path)
@@ -80,8 +103,6 @@ def _load_cached(model_name, checkpoint_path, checkpoint_revision, vocabulary_pa
         config = metadata.get("binarization_config", {})
         if config.get("method") != "binaryconnect_ste":
             raise ValueError("BNN checkpoint must use BinaryConnect-style STE binarization.")
-        if tuple(config.get("binary_layers", ())) != ("q_proj", "k_proj", "v_proj"):
-            raise ValueError("BNN checkpoint must binarize q_proj, k_proj, and v_proj.")
     else:
         metadata = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
         validate_metadata(metadata)
@@ -91,44 +112,40 @@ def _load_cached(model_name, checkpoint_path, checkpoint_revision, vocabulary_pa
         model.load_state_dict(metadata["model_state_dict"], strict=True)
     validate_metadata(metadata)
     vocabulary = load_checkpoint_vocabulary(metadata, vocabulary_path)
-    return LoadedModel(model=model.cpu().eval(), vocabulary=vocabulary, metadata=metadata)
+    return _with_checkpoint_metrics(model_name, model, vocabulary, metadata, checkpoint_path)
 
 
 def load_model(model_name, checkpoint_path=None, vocabulary_path=DEFAULT_VOCABULARY_PATH):
-    """Reuse a model until its checkpoint or vocabulary file changes."""
+    """Reuse a loaded model until its checkpoint, vocabulary, or report changes."""
     if model_name not in SUPPORTED_MODELS:
         raise ValueError(f"{model_name} inference is not available yet.")
     checkpoint_path = Path(checkpoint_path or CHECKPOINT_DIRECTORY / f"{model_name.lower()}.pt").resolve()
     vocabulary_path = Path(vocabulary_path).resolve()
     checkpoint_stat = checkpoint_path.stat()
     vocabulary_stat = vocabulary_path.stat()
+    try:
+        validation_revision = checkpoint_path.with_name(VALIDATION_REPORT).stat().st_mtime_ns
+    except OSError:
+        validation_revision = None
     return _load_cached(
         model_name, str(checkpoint_path), (checkpoint_stat.st_mtime_ns, checkpoint_stat.st_size),
-        str(vocabulary_path), (vocabulary_stat.st_mtime_ns, vocabulary_stat.st_size),
+        str(vocabulary_path), (vocabulary_stat.st_mtime_ns, vocabulary_stat.st_size), validation_revision,
     )
 
 
-def timed_forward(model, input_ids, repeats=1):
-    """Run the instrumented forward pass `repeats` times; return the output and the median time in ms."""
-    timings = []
-    for _ in range(max(1, int(repeats))):
-        start = time.perf_counter()
-        outputs = model.forward_with_intermediates(input_ids)
-        timings.append((time.perf_counter() - start) * 1_000)
-    return outputs, statistics.median(timings)
-
-
-def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=None, repeats=1) -> dict:
+def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=None) -> dict:
     """Encode with the training vocabulary and return detached prediction data."""
     if model_name == "SNN":
-        return run_snn_inference(load_model(model_name, checkpoint_path), text, settings, repeats)
+        return run_snn_inference(load_model(model_name, checkpoint_path), text, settings)
     loaded = load_model(model_name) if checkpoint_path is None else load_model(model_name, checkpoint_path)
     input_ids = loaded.vocabulary.batch_encode([text])
     tokens = loaded.vocabulary.tokenize(text)
     displayed_tokens = tokens[:MAX_LENGTH] or ["<unk>"]
     count = len(displayed_tokens)
     with torch.inference_mode():
-        outputs, latency_ms = timed_forward(loaded.model, input_ids, repeats)
+        forward_started_ns = time.perf_counter_ns()
+        outputs = loaded.model.forward_with_intermediates(input_ids)
+        latency_ms = (time.perf_counter_ns() - forward_started_ns) / 1_000_000
         if hasattr(outputs, "as_dict"):
             outputs = outputs.as_dict()
     return {
@@ -139,7 +156,9 @@ def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=
         "class_labels": tuple(loaded.metadata["class_labels"]),
         "token_labels": [f"{index + 1}: {token}" for index, token in enumerate(displayed_tokens)],
         "truncated": len(tokens) > MAX_LENGTH,
+        "forward_started_ns": forward_started_ns,
         "latency_ms": latency_ms,
+        "evaluation": loaded.metrics_for(model_name, count),
         "attention_weights": outputs["attention_weights"][0, :, :count, :count].cpu(),
         "q": outputs["q"][0, :, :count, :].cpu(),
         "k": outputs["k"][0, :, :count, :].cpu(),
@@ -185,7 +204,7 @@ def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=
     }
 
 
-def run_snn_inference(loaded: LoadedModel, text: str, settings=None, repeats=1) -> dict:
+def run_snn_inference(loaded: LoadedModel, text: str, settings=None) -> dict:
     """Run an instrumented forward on a private copy of a cached, trained SNN."""
     model = deepcopy(loaded.model)
     model.configure_neurons(settings or model.config.neurons)
@@ -195,7 +214,9 @@ def run_snn_inference(loaded: LoadedModel, text: str, settings=None, repeats=1) 
     displayed = tokens[:length] or ["<unk>"]
     ids = vocabulary.batch_encode([text])[:, :len(displayed)].contiguous()
     with torch.inference_mode():
-        output, latency_ms = timed_forward(model, ids, repeats)
+        forward_started_ns = time.perf_counter_ns()
+        output = model.forward_with_intermediates(ids)
+        latency_ms = (time.perf_counter_ns() - forward_started_ns) / 1_000_000
     logits = output["logits"][0]
     probabilities = logits.softmax(dim=-1)
     confidence, prediction = probabilities.max(dim=-1)
@@ -208,7 +229,9 @@ def run_snn_inference(loaded: LoadedModel, text: str, settings=None, repeats=1) 
         "token_labels": [f"{index}: {token}" for index, token in enumerate(displayed, 1)],
         "token_ids": ids[0].tolist(),
         "truncated": len(tokens) > length,
+        "evaluation": loaded.metrics_for("SNN", len(displayed), model.neuron_settings.timesteps),
         "max_length": length,
+        "forward_started_ns": forward_started_ns,
         "latency_ms": latency_ms,
         "parameter_count": sum(parameter.numel() for parameter in model.parameters()),
         "trained_settings": model.config.neurons,

@@ -144,13 +144,20 @@ The 32-example SST-2 overfit check reduced training loss from 0.7454 to 0.0491
 and reached 96.88% training accuracy over 40 epochs. It verified learning on
 a small sample. Its 64-example validation split was separate.
 
-The committed `streamlit_app/checkpoints/snn.pt` was trained from scratch on
-12,000 training rows with 2,048 internal validation rows. The six-epoch run
-took about 194 seconds on an Apple arm64 CPU with four PyTorch threads.
-Training loss fell from 0.5885 to 0.1688. The selected checkpoint was epoch 3
-with validation loss 0.4257 and accuracy 81.25%. Its validation firing rate
-was 9.65%, including 31.38% at the input encoder and 2.14% at the second block's
-attention context. Both attention blocks produced spikes.
+The shipped `streamlit_app/checkpoints/snn.pt` was trained from scratch on
+12,000 examples from the shared GLUE SST-2 training split. It used a separate
+2,048-example subset of the internal validation split for checkpoint selection.
+Training used AdamW with cross-entropy, backpropagation through four simulation
+steps, and snnTorch's fast-sigmoid surrogate gradient. The selected run used
+seed 42, batch size 32, learning rate 0.002, and a gradient norm cap of 1.0.
+
+The six-epoch run took about 194 seconds end to end on an Apple arm64 CPU with
+four PyTorch threads. The training phases took 176 seconds, and validation took
+14 seconds. Training loss fell from 0.5885 to 0.1688. Epoch 3 had the lowest
+validation loss (0.4257) and was saved with 81.25% validation accuracy on the
+subset. Its validation firing rate was 9.65%, including 31.38% at the input
+encoder and 2.14% at the second block's attention context. Both attention blocks
+produced spikes.
 
 ```bash
 python -m SNN.Train --device cpu --threads 4 --train-limit 12000 \

@@ -42,7 +42,7 @@ ECE425-525-DeepLearning-Project/
 │   ├── requirements.txt
 │   └── README.md
 ├── BNN/
-│   ├── model.py                 # Binary Q/K/V projections
+│   ├── model.py                 # Binary weights in all seven linear layers
 │   ├── Train.py                 # Fine-tune with a straight-through estimator
 │   ├── test_model.py
 │   ├── README.md
@@ -90,14 +90,22 @@ The tracked training entry points are `FP-32/Train.py`, `INT8/Train.py`,
 | `requirements.txt` | Declare dependencies needed to train and use that model. |
 | `README.md` | Explain the variant, commands, settings, tests, and checkpoint format. |
 
-The training workflow differs by model:
+## Training and fine-tuning
 
-| Directory | Training/preparation workflow | Checkpoint |
-| --- | --- | --- |
-| `FP-32/` | Implemented: train the FP32 transformer with AdamW and save the epoch with the lowest validation loss. Defaults: 5 epochs, batch size 64, learning rate `3e-4`. | `streamlit_app/checkpoints/fp32.pt` |
-| `INT8/` | Implemented: map trained FP32 weights into explicit attention projections, dynamically quantize seven linear layers, evaluate, and export. | `streamlit_app/checkpoints/int8.pt` |
-| `SNN/` | Train with surrogate-gradient backpropagation through time. Save the epoch with the lowest validation loss. | `streamlit_app/checkpoints/snn.pt` |
-| `BNN/` | Initialize from FP32 and fine-tune binary Q/K/V projections. | `streamlit_app/checkpoints/bnn.pt` |
+The table describes the checkpoints shipped with Streamlit. The shared dataset
+is GLUE SST-2. The full split has 60,614 training examples, 6,735 internal
+validation examples, and 872 held-out labeled test examples. The SNN used
+subsets of the training and internal validation splits.
+
+| Model | How the checkpoint was produced | Epochs and elapsed time | Checkpoint |
+| --- | --- | --- | --- |
+| [FP32](FP-32/README.md#training-of-the-shipped-checkpoint) | Trained from scratch on all 60,614 training examples with AdamW and supervised cross-entropy. | 5 training epochs. Saved epoch 5. Elapsed time unavailable. | `fp32.pt` |
+| [INT8](INT8/README.md#quantization-approach) | Converted the epoch-5 FP32 checkpoint using post-training dynamic quantization of all seven linear layers. | 0 additional training epochs. Conversion time unavailable. | `int8.pt` |
+| [SNN](SNN/README.md#measured-cpu-results) | Trained from scratch on 12,000 training examples with AdamW and surrogate-gradient backpropagation through time. | 6 training epochs, about 194 seconds end to end on an Apple arm64 CPU. Saved epoch 3. | `snn.pt` |
+| [BNN](BNN/README.md#measured-results) | Initialized from the epoch-5 FP32 checkpoint and fine-tuned on all 60,614 training examples with AdamW and a clipped straight-through estimator for all seven binary-weight layers. | 12 fine-tuning epochs, approximately 103 seconds end to end on an Apple arm64 CPU. Saved epoch 12. | `bnn.pt` |
+
+Checkpoints are under `streamlit_app/checkpoints/`. See the model guides for
+optimizer settings, validation selection, and timing details.
 
 ### Shared data and preprocessing
 
@@ -123,7 +131,7 @@ vocabularies are checked against the training split before being reused.
 | `streamlit_app/app.py` | Render the learning path and sentiment model explorer. |
 | `streamlit_app/snn_views.py` | Display SNN neuron controls, activity charts, and temporal predictions. |
 | `streamlit_app/inference.py` | Cache and validate checkpoints and vocabulary, run CPU inference, and expose tensors without padding. |
-| `streamlit_app/checkpoints/` | Hold all four checkpoints and exported INT8 and BNN evaluation metrics. |
+| `streamlit_app/checkpoints/` | Hold all four checkpoints, the shared validation report, and exported evaluation metrics. |
 | `streamlit_app/requirements.txt` | Declare Streamlit, PyTorch, snnTorch, Altair, and pandas for inference and visualization. |
 | `streamlit_app/README.md` | Explain installation and how to launch the application. |
 
@@ -240,15 +248,12 @@ Implement token embeddings, positional embeddings, multi-head attention, normali
 
 This will focus on the quantization of the linear layers while leaving floating point operations unchanged 
 
-BNN Transformer  
+BNN Transformer
 
-We plan to modify the conventional transformer by replacing linear layers with binary-weight layers. Starting with binarizing the weight matrices for the query, key, and value in the attention calculation.  
-
-We plan to use a straight-through gradient estimator, so that the model can be trained using gradient-based optimization. 
-
-We propose to initialize the BNN with weights from the conventional transformer and then tune with the binary-weight projections.  
-
-We plan to retain the FP activations, normalizations, and softmax.  
+The BNN uses binary weights for Q, K, V, the attention output projection, both
+feed-forward layers, and the classifier. It fine-tunes from the FP32 checkpoint
+with a clipped straight-through estimator, while activations and biases remain
+FP32. [BNN training and results](BNN/README.md)
 
 SNN Transformer  
 

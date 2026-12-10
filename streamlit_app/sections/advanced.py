@@ -24,16 +24,26 @@ LAYERS = (
 )
 
 # The team's trained variants described in the same terms, for comparison
-PRESET_CHOICES = {
-    "FP32": {layer: "FP32" for layer in LAYERS},
-    "INT8": {layer: "FP32" if layer == "Token embedding" else "INT8" for layer in LAYERS},
-    "BNN": {layer: "Binary" if layer in ("Query (Q)", "Key (K)", "Value (V)") else "FP32" for layer in LAYERS},
+# Checkpoint layer names for the sliders, used to describe the team's BNN
+CHECKPOINT_NAMES = {
+    "Query (Q)": "q_proj", "Key (K)": "k_proj", "Value (V)": "v_proj", "Attention output": "out_proj",
+    "Feed-forward 1": "linear1", "Feed-forward 2": "linear2", "Classifier": "classifier",
 }
+
+
+def preset_choices():
+    """The team's trained variants described in the same terms as the sliders, for comparison."""
+    binary = set(load_model("BNN").model.binary_layers)
+    return {
+        "FP32": {layer: "FP32" for layer in LAYERS},
+        "INT8": {layer: "FP32" if layer == "Token embedding" else "INT8" for layer in LAYERS},
+        "BNN": {layer: "Binary" if CHECKPOINT_NAMES.get(layer) in binary else "FP32" for layer in LAYERS},
+    }
 
 QUESTIONS = (
     "- Which layer hurt accuracy the most when you lowered its precision? Which saved the most memory? "
     "Are they the same layer?\n"
-    "- Binarize only Q, K and V, then compare your point with the team's BNN. Why is the trained BNN better?\n"
+    "- Binarize the same layers as the team's BNN, then compare the two points. Why is the trained BNN better?\n"
     "- What is the fewest SNN timesteps that keeps accuracy close to the trained setting? What does it save?\n"
     "- Raise the firing threshold. What happens to the number of spikes, and to accuracy?\n"
     "- If this model had to run on a small battery-powered chip, which design from your tries would you pick, and why?"
@@ -177,12 +187,12 @@ def show_compression():
     columns[0].metric("Test accuracy", f"{my_accuracy:.1%}",
                       delta=f"{(my_accuracy - accuracy(fp32, labels)) * 100:+.1f} pts vs FP32")
     columns[1].metric("Model size", f"{my_size:,.0f} KB",
-                      delta=f"{my_size / model_size_kb(PRESET_CHOICES['FP32']):.0%} of FP32", delta_color="off")
+                      delta=f"{my_size / model_size_kb(preset_choices()['FP32']):.0%} of FP32", delta_color="off")
     columns[2].metric("Agrees with FP32",
                       f"{sum(a == b for a, b in zip(result['predictions'], fp32)) / len(labels):.1%}")
 
     rows = [dict(row, Source="Your tries") for row in st.session_state["compression_history"]]
-    for name, choices in PRESET_CHOICES.items():
+    for name, choices in preset_choices().items():
         if name in presets:
             rows.append({"Design": f"Team {name}", "Accuracy": accuracy(presets[name], labels),
                          "Size (KB)": model_size_kb(choices), "Source": "Team's trained models"})
@@ -321,7 +331,7 @@ def show_spiking():
 
 
 def render():
-    st.header("Advanced: Evaluate & Create", anchor="advanced")
+    st.header("Evaluate and Create", anchor="advanced")
     st.write(
         "Up to now you have explored the models as they were trained. Here you change them: compress the "
         "transformer's layers and retune the spiking neurons, then test each design on the 872 SST-2 test "

@@ -16,6 +16,65 @@ def run_variants(app):
 
 
 class StreamlitAppTests(unittest.TestCase):
+    def test_computation_cards_follow_actual_forward_passes(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+
+        def cards():
+            return [element.proto.body for element in app.get("html") if 'class="explorer-run-card"' in element.proto.body]
+
+        self.assertEqual(cards(), [])
+        app.text_area(key="shared_text").set_value("that was a spectacular move")
+        run_variants(app)
+
+        first_cards = cards()
+        models = (*CONVENTIONAL_MODELS, "SNN")
+        self.assertEqual(len(first_cards), len(models))
+        for name, card in zip(models, first_cards):
+            result = app.session_state["inference_results"][name]
+            self.assertIn(f"<h4>{name}</h4>", card)
+            self.assertIn(f'data-pass-id="{result["forward_started_ns"]}"', card)
+            self.assertIn(f'{result["latency_ms"]:.2f} ms</span>', card)
+            self.assertIn(f'{result["evaluation"]["forward_bit_operations"]:,}</span>', card)
+
+        app.radio(key="intermediate_view").set_value("Attention scores").run()
+        self.assertEqual(cards(), first_cards)
+
+        timesteps = next(slider for slider in app.slider if slider.label == "Timesteps")
+        timesteps.set_value(1).run()
+        snn_update = cards()
+        self.assertEqual(snn_update[:3], first_cards[:3])
+        self.assertNotEqual(snn_update[3], first_cards[3])
+
+        run_variants(app)
+        for previous, current in zip(snn_update, cards()):
+            self.assertNotEqual(previous, current)
+        self.assertFalse(app.exception)
+
+    def test_quiz_progress_uses_the_latest_submission_for_each_model(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+
+        def progress():
+            return [bar.proto.value for bar in app.get("progress")]
+
+        self.assertEqual(progress(), [0, 0, 0, 0])
+
+        app.radio(key="quiz_INT8_0").set_value("256")
+        app.radio(key="quiz_INT8_1").set_value("Two different datasets")
+        app.button(key="FormSubmitter:quiz_INT8-Check Answers").click().run()
+        self.assertEqual(progress(), [0, 50, 0, 0])
+
+        app.radio(key="quiz_BNN_0").set_value("-1 or +1")
+        app.button(key="FormSubmitter:quiz_BNN-Check Answers").click().run()
+        self.assertEqual(progress(), [0, 50, 100, 0])
+
+        app.radio(key="quiz_INT8_1").set_value("The same trained model with different precisions").run()
+        self.assertEqual(progress(), [0, 50, 100, 0])
+
+        app.radio(key="quiz_INT8_1").set_value("The same trained model with different precisions")
+        app.button(key="FormSubmitter:quiz_INT8-Check Answers").click().run()
+        self.assertEqual(progress(), [0, 100, 100, 0])
+        self.assertFalse(app.exception)
+
     def test_shared_sentence_shows_all_checkpoints_and_probability_tables(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
         sentence = "A wonderful movie!"
@@ -37,6 +96,33 @@ class StreamlitAppTests(unittest.TestCase):
             self.assertEqual(row.Confidence, f"{result['confidence']:.1%}")
             self.assertEqual(list(table["Class"]), ["Negative", "Positive"])
             self.assertEqual(list(table["Probability"]), [f"{float(p):.1%}" for p in result["probabilities"]])
+
+    def test_evaluation_table_compares_all_four_variants(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        app.text_area(key="shared_text").set_value("A wonderful movie!")
+        run_variants(app)
+        self.assertFalse(app.exception)
+        self.assertFalse(app.error)
+
+        estimates = next(frame.value for frame in app.dataframe if "Forward bit ops (est.)" in frame.value)
+        rows = estimates.set_index("Variant")
+        self.assertEqual(list(rows.index), [*CONVENTIONAL_MODELS, "SNN"])
+        self.assertEqual(
+            list(rows["Validation source"]), ["Shared SST-2 holdout (6,735 examples)"] * 4,
+        )
+        self.assertEqual(list(rows["Tokens"]), [4] * 4)
+        self.assertEqual(rows.loc["BNN", "Forward bit ops (est.)"], "10,559,488")
+        self.assertTrue(any(
+            "Binary weights in query, key, value, attention output, first feed-forward, second feed-forward, classifier"
+            in caption.value for caption in app.caption
+        ))
+        for name, expected_bytes in {"FP32": 1_678_600, "INT8": 1_579_912, "BNN": 1_551_128, "SNN": 1_815_816}.items():
+            metrics = app.session_state["inference_results"][name]["evaluation"]
+            self.assertIsNotNone(metrics["validation_accuracy"])
+            self.assertEqual(metrics["deployment_bytes"], expected_bytes)
+            self.assertEqual(rows.loc[name, "Validation accuracy"], f"{metrics['validation_accuracy']:.2%}")
+            self.assertEqual(rows.loc[name, "Parameter memory (est.)"], f"{expected_bytes / 1024**2:.2f} MiB")
+            self.assertEqual(rows.loc[name, "Forward bit ops (est.)"], f"{metrics['forward_bit_operations']:,}")
 
     def test_all_heatmaps_heads_and_differences_reuse_submitted_results(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()

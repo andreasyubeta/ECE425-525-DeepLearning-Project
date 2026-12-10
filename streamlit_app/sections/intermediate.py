@@ -1,12 +1,13 @@
-"""Intermediate (Apply & Analyze): run one sentence through every variant and compare their internals."""
+"""Compare sentiment predictions and internal activations for one shared sentence."""
 
 import altair as alt
 import pandas as pd
 import streamlit as st
 import torch
 
-from streamlit_app.charts import draw_heatmap
+from streamlit_app.charts import draw_heatmap, show_probability_table
 from streamlit_app.inference import load_model, run_inference
+from streamlit_app.run_cards import show_run_cards
 from streamlit_app.snn_views import (
     LOAD_ERRORS, show_activity, show_attention, show_membrane, show_raster, show_temporal_prediction,
 )
@@ -16,64 +17,75 @@ VIEWS = ("Prediction", "Attention scores", "Q", "K", "V", "FFN", "Weights")
 VIEWS_HEAD = ("Attention scores", "Q", "K", "V")
 WEIGHT_LAYERS = ("Q", "K", "V", "FFN 1")
 
+
 PRESETS = {
     "Type your own": "",
     "Clearly positive": "a wonderful, heartfelt movie with brilliant acting",
     "Clearly negative": "a boring mess with terrible dialogue",
-    "Negation": "this movie is not bad at all",
+    "Negation" : "this movie is not bad at all",
     "Mixed feelings": "the acting was fantastic, but the plot was painfully slow",
-    "Sarcasm": "great, another 2 hours of my life i will never get back",
+    "Sarcasm" : "great, another 2 hours of my life i wont ever get back"
 }
 
 WHAT_TO_NOTICE = {
-    "Prediction": "Do all variants agree? Lower precision usually shows up first as a shift in confidence, "
-                  "and only sometimes flips the label. Compare the CPU forward times too.",
-    "Attention scores": "Each row is one word asking 'which words should I listen to?'. Binarizing Q and K "
-                        "changes these scores directly, so compare FP32 and BNN. The SNN has no softmax: its map "
-                        "counts how often a word's query and key spikes fire together.",
-    "Q": "Query vectors, one row per word. INT8's differences are small rounding noise; BNN's queries come from "
-         "+1/-1 weights. The SNN shows firing rates: how often each neuron spiked across the timesteps.",
-    "K": "Key vectors, one row per word. Compare how much each variant's keys drift from FP32.",
-    "V": "Value vectors: the information each word passes on. Differences here change what attention blends together.",
-    "FFN": "Feed-forward activity. BNN leaves this layer in FP32, so any change you see was passed down from "
-           "the binarized attention above it. The SNN's FFN neurons either spike or stay silent.",
-    "Weights": "How many distinct values does each variant store? FP32 uses thousands, INT8 at most 255 and "
-               "BNN only two (+1 and -1). Fewer distinct values means fewer bits per weight.",
+    "Prediction" : "Do all variants agree? Lower precision usually shows up first as a shift in confidence, "
+    "and only sometimes flips the label. Try the negation and sarcasm examples.",
+
+    "Attention scores" : "Each row is one word asking 'which words should I listen to?' Binarizing Q and K "
+    "changes these scores directly, so compare FP32 and BNN. The SNN has no softmax: its map counts how "
+    "often a word's query and key spikes fire together.",
+
+    "Q" : "Query vectors, one row per word. INT8's differences are small rounding noise, BNN's queries come from "
+    "+1/-1 weights, so they can look very different. The SNN shows firing rates: how often each neuron spiked.",
+
+    "K" : "Key vectors, one row per word. Compare how much each variant's keys drift from FP32.",
+
+    "V" : "Value vectors: the information each word passes on. Differences here change what attention blends together.",
+
+    "FFN" : "Compare the feed-forward activations after ReLU. The shipped BNN uses binary "
+    "weights for both feed-forward projections and keeps the activations in FP32. "
+    "The SNN's feed-forward neurons either spike or stay silent.",
+
+    "Weights" : "How many distinct values does each variant store? FP32 uses thousands, INT8 at most 255 and "
+    "BNN only two (+1 and -1). Fewer distinct values means fewer bits per weight.",
 }
 
 METRIC_LABELS = {
-    "validation_accuracy": "Validation accuracy",
-    "test_accuracy": "Test accuracy",
-    "state_size_ratio_vs_fp32": "Serialized state size relative to FP32",
-    "estimated_deployment_size_ratio_vs_fp32": "Estimated deployment parameter size relative to FP32",
-    "binary_weight_fraction": "Fraction of trainable parameters stored as binary at deployment",
+    "validation_accuracy" : "Checkpoint validation accuracy",
+    "test_accuracy" : "Test Accuracy",
+    "state_size_ratio_vs_fp32" : "Serialized state size relative to FP32",
+    "estimated_deployment_size_ratio_vs_fp32" : "Estimated deployment parameter size in relation to FP32",
+    "binary_weight_fraction" : "Fraction of trainable parameters packed at one bit in the deployment estimate",
+
 }
 
+BNN_LAYER_LABELS = {
+    "q_proj": "query", "k_proj": "key", "v_proj": "value", "out_proj": "attention output",
+    "linear1": "first feed-forward", "linear2": "second feed-forward", "classifier": "classifier",
+}
+
+# Each choice in the dropdown maps to one of the SNN views from snn_views.py
 SNN_DEEP_DIVE = {
     "Spike raster": show_raster,
     "Membrane potential": show_membrane,
-    "Attention over time": show_attention,
+    "Attention co-activation": show_attention,
     "Sparsity": show_activity,
-    "Prediction over time": show_temporal_prediction,
+    "Temporal prediction": show_temporal_prediction,
 }
 
 
 def head_label(head_index):
-    """Show head 0 as 'Head 1', head 1 as 'Head 2', and so on."""
     return f"Head {head_index + 1}"
 
-
 def use_preset():
-    """Copy the chosen example sentence into the text box."""
     st.session_state["shared_text"] = PRESETS[st.session_state["preset"]]
 
-
-def run_all(text, model_names, repeats):
+def run_all(text, model_names):
     """Run the same text through every selected variant, each at its trained settings."""
     results, errors = {}, {}
     for model_name in model_names:
         try:
-            results[model_name] = run_inference(model_name, text, repeats=repeats)
+            results[model_name] = run_inference(model_name, text)
         except LOAD_ERRORS as error:
             errors[model_name] = str(error)
     st.session_state["submitted_text"] = text
@@ -90,11 +102,10 @@ def head_count(model_name, result):
 
 
 def matrix_for(view, head, result):
-    """Pick the tensor that a view displays for FP32, INT8 or BNN."""
-    if view == "Attention scores":
+    if view == "Attention scores" :
         return result["attention_weights"][head]
     if view == "FFN":
-        return result["ffn_hidden"]
+        return result ["ffn_hidden"]
     return result[view.lower()][head]
 
 
@@ -120,13 +131,12 @@ def weights_for(model_name, layer, snn_layer):
         if layer == "FFN 1":
             return model.encoder.linear1.weight
         return model.encoder.self_attn.in_proj_weight.chunk(3)["QKV".index(layer)]
-    if model_name == "INT8":
-        module = model.linear1 if layer == "FFN 1" else getattr(model, f"{layer.lower()}_proj")
-        return module.weight().dequantize()
-    if model_name == "BNN":
-        if layer == "FFN 1":
-            return model.linear1.weight
-        return getattr(model, f"{layer.lower()}_proj").binarized_weight()
+    if model_name in ("INT8", "BNN"):
+        name = "linear1" if layer == "FFN 1" else f"{layer.lower()}_proj"
+        module = getattr(model, name)
+        if model_name == "INT8":
+            return module.weight().dequantize()
+        return module.binarized_weight() if name in model.binary_layers else module.weight
     block = model.blocks[int(snn_layer.split()[-1]) - 1]
     if layer == "FFN 1":
         return block.ffn_up.weight
@@ -146,22 +156,14 @@ def show_weights(model_name, layer, snn_layer):
 
 
 def show_prediction(result):
-    """Label, confidence, CPU time, both class probabilities and any saved metrics."""
     labels = result["class_labels"]
     st.metric("Prediction", labels[result["prediction"]].capitalize())
     st.metric("Confidence", f"{result['confidence']:.1%}")
-    st.metric("CPU forward", f"{result['latency_ms']:.2f} ms")
-    st.dataframe(
-        pd.DataFrame({
-            "Class": [label.capitalize() for label in labels],
-            "Probability": [f"{float(value):.1%}" for value in result["probabilities"]],
-        }),
-        hide_index=True,
-    )
+    show_probability_table(result)
     if result.get("metrics"):
         with st.expander("Saved evaluation metrics"):
             for key, value in result["metrics"].items():
-                st.write(f"{METRIC_LABELS[key]}: {value:.2%}")
+                st.html(f'<p>{METRIC_LABELS[key]}: <span class="explorer-output-value">{value:.2%}</span></p>')
 
 
 def show_view(model_name, view, head, layers, result, baseline=None):
@@ -188,13 +190,13 @@ def show_view(model_name, view, head, layers, result, baseline=None):
         if baseline is not None:
             matrix = matrix - matrix_for(view, head, baseline)
             value_title = "Difference"
-            st.caption("Difference from FP32: blue = higher, red = lower, white = unchanged.")
+            st.caption("Difference from FP32: cyan = lower, white = unchanged, red = higher.")
 
     token_labels = result["token_labels"]
-    if view == "Attention scores":
+    if view =="Attention scores":
         column_labels, x_title, y_title, show_column_labels = token_labels, "Key token", "Query token", True
     else:
-        column_labels = [str(index + 1) for index in range(matrix.shape[-1])]
+        column_labels = [str(index+1) for index in range(matrix.shape[-1])]
         x_title = "Hidden neuron" if view == "FFN" else "Feature"
         y_title, show_column_labels = "Token", False
 
@@ -206,80 +208,58 @@ def show_view(model_name, view, head, layers, result, baseline=None):
 
 
 def show_summary(results):
-    """One row per variant: prediction, confidence, agreement with FP32 and CPU time, plus a timing chart."""
     baseline = results.get("FP32")
     rows = []
     for model_name, result in results.items():
         row = {
             "Variant": model_name,
             "Prediction": result["class_labels"][result["prediction"]].capitalize(),
-            "Confidence": f"{result['confidence']:.1%}",
+            "Confidence": f"{result['confidence']:.1%}"
         }
+
         if baseline is not None:
-            row["Agrees with FP32"] = "Yes" if result["prediction"] == baseline["prediction"] else "No"
-        row["CPU forward (ms)"] = round(result["latency_ms"], 2)
+            row["Agrees with FP32"] = "Yes" if result["prediction"] == baseline ["prediction"] else "No"
         rows.append(row)
-    table = pd.DataFrame(rows)
-    st.dataframe(table, hide_index=True)
+    st.dataframe(pd.DataFrame(rows), hide_index = True)
 
-    chart = alt.Chart(table).mark_bar().encode(
-        x=alt.X("CPU forward (ms):Q", title="Median CPU forward time (ms)"),
-        y=alt.Y("Variant:N", sort=None, title=None),
-        tooltip=["Variant", "CPU forward (ms)"],
-    )
-    st.altair_chart(chart)
+def show_evaluation(results):
+    st.subheader("Validation and deployment estimates")
+    rows = []
+    for model_name, result in results.items():
+        metrics = result["evaluation"]
+        accuracy = metrics["validation_accuracy"]
+        validation_scope = metrics["validation_source"]
+        if metrics["validation_examples"] is not None:
+            validation_scope += f" ({metrics['validation_examples']:,} examples)"
+        rows.append({
+            "Variant": model_name,
+            "Validation accuracy": f"{accuracy:.2%}" if accuracy is not None else "Unavailable",
+            "Validation source": validation_scope if accuracy is not None else "—",
+            "Parameter memory (est.)": f"{metrics['deployment_bytes'] / 1024**2:.2f} MiB",
+            "Forward bit ops (est.)": f"{metrics['forward_bit_operations']:,}",
+            "Tokens": metrics["tokens"],
+            "SNN timesteps": str(metrics["timesteps"] or "—"),
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True)
     st.caption(
-        "Measured on this computer's CPU, including the extra work of recording every intermediate value. "
-        "PyTorch runs INT8, binary and spiking math with general-purpose code, so these times show the cost "
-        "here, not the savings special hardware would give."
+        "Validation accuracy uses the checkpoint's trained settings. "
+        "Forward estimates use the submitted token counts and the SNN's trained timesteps."
     )
-
-
-def render():
-    st.header("Intermediate: Apply & Analyze", anchor="intermediate")
-    st.write(
-        "Run one sentence through every variant at once. Because they all read exactly the same text, "
-        "any difference you see comes from precision or neuron type, not from the input."
-    )
-
-    st.selectbox("Start from an example", options=list(PRESETS), key="preset", on_change=use_preset)
-    with st.form("shared_input_form"):
-        text = st.text_area("Sentence", key="shared_text", placeholder="Type a movie-review sentence here...")
-        left, right = st.columns([3, 1])
-        selected_models = left.multiselect(
-            "Variants to compare", options=MODEL_NAMES, default=list(MODEL_NAMES), key="intermediate_models",
+    with st.expander("How the estimates are calculated"):
+        st.write(
+            "Parameter memory counts stored weights and biases. INT8 uses eight-bit linear weights, "
+            "BNN assumes one bit per binary linear weight, and SNN keeps FP32 weights. "
+            "The estimate excludes activations, quantization metadata, and runtime overhead."
         )
-        repeats = right.number_input(
-            "Timing runs", min_value=1, max_value=50, value=5, key="timing_runs",
-            help="Each forward pass runs this many times and the median time is shown. More runs give steadier numbers.",
+        st.write(
+            "Forward bit operations estimate dense linear and attention arithmetic at each variant's "
+            "operand widths. Each multiply-accumulate costs the product of the two operand widths "
+            "plus the accumulator width. Embedding lookups, nonlinearities, neuron updates, padding, "
+            "and visualization work are outside this estimate."
         )
-        submitted = st.form_submit_button("Run all variants")
 
-    if submitted:
-        if text.strip():
-            run_all(text, selected_models, repeats)
-        else:
-            st.warning("Type a sentence or pick an example first.")
 
-    if "submitted_text" not in st.session_state:
-        return
-
-    submitted_text = st.session_state["submitted_text"]
-    submitted_models = st.session_state["submitted_models"]
-
-    saved = st.session_state["inference_results"]
-    results = {name: saved[name] for name in submitted_models if name in saved}
-    st.markdown(f"**Input:** {submitted_text}")
-    if any(result["truncated"] for result in results.values()):
-        st.caption("Long inputs were truncated to each checkpoint's token limit.")
-    for model_name, error in st.session_state["inference_errors"].items():
-        st.error(f"Could not run {model_name}: {error}")
-    if not results:
-        return
-
-    st.subheader("Apply: what each variant predicts")
-    show_summary(results)
-
+def show_analysis(results):
     st.subheader("Analyze: what changes inside")
     view_column, head_column, option_column, difference_column = st.columns(4)
     view = view_column.radio("What to look at", options=VIEWS, key="intermediate_view")
@@ -300,25 +280,84 @@ def render():
     show_difference = difference_column.toggle(
         "Show difference from FP32", key="intermediate_difference",
         disabled=view in ("Prediction", "Weights") or "FP32" not in results,
-        help="Subtracts FP32's values from INT8 and BNN. The SNN measures spikes, so it keeps its own view.",
+        help="Subtracts FP32 values from INT8 and BNN. The SNN measures spikes, so it keeps its own view.",
     )
     st.info(WHAT_TO_NOTICE[view], icon="💡")
 
-    model_names = list(results)
-    for column, model_name in zip(st.columns(len(model_names)), model_names):
+    for column, model_name in zip(st.columns(len(results)), results):
         with column:
             st.markdown(f"#### {model_name}")
+            if model_name == "BNN":
+                layers = results[model_name]["bnn_config"]["binary_layers"]
+                names = ", ".join(BNN_LAYER_LABELS[name] for name in layers)
+                st.caption(f"Binary weights in {names}. Activations and biases stay FP32.")
             use_baseline = show_difference and model_name not in ("FP32", "SNN")
             show_view(model_name, view, head, (weight_layer, snn_layer), results[model_name],
                       results.get("FP32") if use_baseline else None)
 
+
+def show_snn_over_time(result):
+    st.subheader("Analyze SNN activity over time")
+    trained = result["settings"]
+    st.caption(
+        "These views only exist for the SNN, because its neurons work in timesteps. It runs here at its "
+        f"trained settings ({trained.timesteps} timesteps, threshold {trained.threshold:g}, β {trained.beta:g}); "
+        "you can change them in Evaluate and Create."
+    )
+    view = st.radio("SNN visualization", options=list(SNN_DEEP_DIVE), horizontal=True, key="snn_view")
+    SNN_DEEP_DIVE[view](result)
+
+
+def render():
+    st.header("Apply and Analyze", anchor="intermediate")
+    with st.container(border=True, key="lesson-card-compare-input"):
+        st.write("Run the same sentence through each variant and compare what happens inside the Transformer.")
+
+        st.selectbox("Start from an example", options=list(PRESETS), key="preset", on_change=use_preset)
+        with st.form("shared_input_form"):
+            text = st.text_area("Sentence", key="shared_text", placeholder="Type a movie-review sentence here...")
+            selected_models = st.multiselect(
+                "Variants to compare", options=MODEL_NAMES, default=list(MODEL_NAMES),
+                key="intermediate_models",
+            )
+            submitted = st.form_submit_button("Run all variants", type="primary")
+
+        if submitted:
+            if text.strip():
+                run_all(text, selected_models)
+            else:
+                st.warning("Type a sentence or pick an example first.")
+
+    if "submitted_text" not in st.session_state:
+        return
+
+    submitted_text = st.session_state["submitted_text"]
+    submitted_models = st.session_state["submitted_models"]
+    saved = st.session_state["inference_results"]
+    results = {name: saved[name] for name in submitted_models if name in saved}
+    errors = st.session_state["inference_errors"]
+    show_run_cards(MODEL_NAMES, results, submitted_models, errors)
+
+    with st.container(border=True, key="lesson-card-predictions"):
+        if results:
+            st.subheader("Apply: what each variant predicts")
+        st.caption("Submitted sentence")
+        st.text(submitted_text)
+        if any(result["truncated"] for result in results.values()):
+            st.caption("Long inputs were truncated to the relevant checkpoint's token limit.")
+
+        for model_name, error in errors.items():
+            st.error(f"Could not run {model_name}: {error}")
+        if not results:
+            return
+        show_summary(results)
+
+    with st.container(border=True, key="lesson-card-validation"):
+        show_evaluation(results)
+
+    with st.container(border=True, key="lesson-card-analysis"):
+        show_analysis(results)
+
     if "SNN" in results:
-        st.subheader("Analyze: how the SNN behaves over time")
-        trained = results["SNN"]["settings"]
-        st.caption(
-            "These views only exist for the SNN, because its neurons work in timesteps. It runs here at its "
-            f"trained settings ({trained.timesteps} timesteps, threshold {trained.threshold:g}, β {trained.beta:g}); "
-            "you can change them in the Advanced section."
-        )
-        deep_dive = st.radio("SNN view", options=list(SNN_DEEP_DIVE), horizontal=True, key="snn_view")
-        SNN_DEEP_DIVE[deep_dive](results["SNN"])
+        with st.container(border=True, key="lesson-card-snn-activity"):
+            show_snn_over_time(results["SNN"])

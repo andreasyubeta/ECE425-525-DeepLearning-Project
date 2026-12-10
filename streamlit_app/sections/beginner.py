@@ -7,45 +7,52 @@ import streamlit as st
 
 EXAMPLE_WEIGHTS = np.array([0.82, -0.47, 0.05, -1.10, 0.31, 0.64, -0.22, 0.97, -0.71, 0.13])
 
-QUIZ = [
-    ("What is a weight?", 
-     ["A word in the input", 
-    "A number the model learns during training",
-    "The final prediction"],
-    "A number the model learns during training", 
-    "Weights are the learned values that every input is multiplied by"),
-
-    ("In attention, what do the queries and keys decide?",
-     ["How much each word focuses on every other word",
-      "Which label is correct",
-      "How many words the input has"],
-      "How much each word focuses on every other word",
-      "Each query is compared with every key, the scores become the attention weights"),
-
-    ("How many different values can an INT8 number take?",
-     ["8", "128", "256", "32"],
-     "256",
-     "INT8 gives 256 (2^8) combinations, from -128 to 127"),
-
-    ("In this module, FP32 and INT8 are...",
-     ["Two separately trained models",
-      "The same trained model with different precisions",
-      "Two different datasets"],
-      "The same trained model with different precisions",
-      "INT8 rounds the trained FP32 weights after training, nothing is retrained"),
-
-    ("In the BNN, which values can the Q, K and V weights take?",
-     ["0 or 1", "Any decimal number", "-1 or +1", "-128 to 127"],
-     "-1 or +1",
-     "sign(w) keeps only the sign of each weight"),
-
-    ("When does a spiking neuron fire?",
-     ["Every timestep", 
-      "Only when its input is negative",
-      "When its membrane potential reaches the threshold"],
-      "When its membrane potential reaches the threshold",
-      "It charges up over time, and fires once it crosses the threshold. Then it resets.")
-]
+QUIZZES = {
+    "FP32": (
+        (
+            "What is a weight?",
+            ("A word in the input", "A number the model learns during training", "The final prediction"),
+            "A number the model learns during training",
+            "The model learns weights that scale its inputs.",
+        ),
+        (
+            "In attention, what do the queries and keys decide?",
+            ("How much each word focuses on every other word", "Which label is correct", "How many words the input has"),
+            "How much each word focuses on every other word",
+            "The model compares each query with every key to calculate attention weights.",
+        ),
+    ),
+    "INT8": (
+        (
+            "How many different values can an INT8 number take?",
+            ("8", "128", "256", "32"),
+            "256",
+            "Signed INT8 has 256 possible values, from −128 to 127.",
+        ),
+        (
+            "In this module, FP32 and INT8 are...",
+            ("Two separately trained models", "The same trained model with different precisions", "Two different datasets"),
+            "The same trained model with different precisions",
+            "INT8 rounds the FP32 linear weights after training.",
+        ),
+    ),
+    "BNN": (
+        (
+            "In the BNN, which values can the linear weights take during inference?",
+            ("0 or 1", "Any decimal number", "-1 or +1", "-128 to 127"),
+            "-1 or +1",
+            "The binary linear layers use the sign of each weight.",
+        ),
+    ),
+    "SNN": (
+        (
+            "When does a spiking neuron fire?",
+            ("Every timestep", "Only when its input is negative", "When its membrane potential reaches the threshold"),
+            "When its membrane potential reaches the threshold",
+            "The neuron integrates its input, fires at the threshold, and then resets.",
+        ),
+    ),
+}
 
 def quantize(weights, bits):
     max_level = 2 ** (bits-1) -1
@@ -115,7 +122,7 @@ def show_transformer():
 def show_quantization():
     st.subheader("3. Number precision and quantization")
     st.markdown(
-        "Computers store numbers as **bits**. More bits means more possible values, " \
+        "Computers store numbers as **bits**. More bits means more possible values," \
         " but more memory and more energy per calculation.\n\n"
         "**FP32 (32-bit floating point)** stores a decimal number in three parts:"
     )
@@ -164,12 +171,13 @@ def show_quantization():
 
 def show_binarization():
     st.subheader("4. Binary Neural Networks (BNN)")
-    st.markdown("A BNN makes each weight keep **only its sign**.")
+    st.markdown("A binary-weight layer uses each weight's **sign** during the forward pass.")
 
     st.latex(r"w_b = \text{sign}(w) = \begin{cases} +1 & w \ge 0 \\ -1 & w < 0 \end{cases}")
     st.markdown(
         "Multiplying by +1 or -1 needs no multiplier at all: $x \\times (+1) = x$ and $x \\times (-1) = -x$. "
-        "So the expensive multiplications in those layers become simple additions and subtractions.\n\n"
+        "A packed deployment kernel can use those signs to choose additions or subtractions. "
+        "This app feeds FP32 sign tensors through PyTorch's linear kernel.\n\n"
         "**The training problem:** sign(w) is flat everywhere, so its slope (gradient) is zero and normal "
         "training can't learn. The **straight-through estimator (STE)** gets around this. The forward pass "
         "uses $w_b$, but the backward pass pretends the sign function wasn't there, as long as the weight is between -1 and 1:"
@@ -181,7 +189,9 @@ def show_binarization():
         "- $\\partial L / \\partial w_b$: how the loss changes with the binary weight\n"
         "- $\\mathbf{1}_{|w| \\le 1}$: 1 if the hidden weight is within ±1, otherwise 0 (stops weights drifting forever)\n\n"
         "The model keeps hidden FP32 weights for learning and uses their signs for predicting. "
-        "**Our BNN binarizes only the Q, K and V weights**; everything else stays FP32."
+        "**Our BNN binarizes the weights of all seven linear layers**. This includes the Q, K, V "
+        "and attention output projections, both feed-forward layers, and the sentiment classifier. "
+        "Activations, biases, embeddings, normalization and softmax stay FP32."
     )
     st.dataframe(
         pd.DataFrame({
@@ -196,7 +206,7 @@ def show_binarization():
 def show_spiking():
     st.subheader("5. Spiking Neural Networks (SNN)")
     st.markdown(
-        "Normal neurons output a number every time. **Spiking neurons** build up a charge over several " \
+        "Normal neurons output a number every time. **Spiking neurons** build up a charge over several" \
         " **timesteps** and only send a signal (a **spike**, 1 or 0) " \
         "when the charge crosses a **threshold**. The most common model is the **leaky-integrate-and-fire (LIF)** neuron:"
     )
@@ -228,34 +238,52 @@ def show_spiking():
         "threshold (θ = 1.0), fires a spike (orange triangle) and resets to zero."
     )
 
-def show_quiz():
-    st.subheader("Confirm your understanding") 
-    with st.form("beginner_quiz"):
-        answers = [
-            st.radio(question, options, index = None, key = f"quiz_{number}")
-            for number, (question, options, _, _) in enumerate(QUIZ)
-        ] 
+def show_quiz_progress():
+    with st.container(border=True, key="lesson-card-quiz-progress"):
+        st.subheader("Quiz progress", anchor=False)
+        for column, (model, questions) in zip(st.columns(len(QUIZZES)), QUIZZES.items()):
+            results = st.session_state.get(f"quiz_{model}_results", ())
+            progress = sum(results) / len(questions)
+            column.progress(progress, text=f"**{model}** {progress:.0%}")
 
-        checked = st.form_submit_button("Check Answers")
 
-    if checked:
-        score = 0
-        for (question, _, correct, explanation), answer in zip(QUIZ, answers):
-            if answer == correct:
-                score += 1
+def check_answers(model):
+    st.session_state[f"quiz_{model}_results"] = tuple(
+        st.session_state[f"quiz_{model}_{number}"] == correct
+        for number, (_, _, correct, _) in enumerate(QUIZZES[model])
+    )
+
+
+def show_quiz(model):
+    questions = QUIZZES[model]
+    with st.container(border=True, key=f"quiz-card-{model.lower()}"):
+        st.markdown("#### Confirm your understanding")
+        with st.form(f"quiz_{model}", border=False):
+            for number, (question, options, _, _) in enumerate(questions):
+                st.radio(question, options, index=None, key=f"quiz_{model}_{number}")
+            st.form_submit_button("Check Answers", type="primary", on_click=check_answers, args=(model,))
+
+        results = st.session_state.get(f"quiz_{model}_results", ())
+        for (question, _, correct, explanation), is_correct in zip(questions, results):
+            if is_correct:
                 st.success(f"**{question}** Correct. {explanation}")
             else:
                 st.error(f"**{question}** The answer is *{correct}*. {explanation}")
-
-        st.metric("Score", f"{score} / {len(QUIZ)}")
+        if results:
+            st.metric("Score", f"{sum(results)} / {len(questions)}")
 
 
 def render():
-    st.header("Beginner: Remember & Understand", anchor="beginner")
+    st.header("Remember and Understand", anchor="beginner")
 
-    show_basics()
-    show_transformer()
-    show_quantization()
-    show_binarization()
-    show_spiking()
-    show_quiz()
+    with st.container(border=True, key="lesson-card-show_basics"):
+        show_basics()
+    for model, lesson in (
+        ("FP32", show_transformer),
+        ("INT8", show_quantization),
+        ("BNN", show_binarization),
+        ("SNN", show_spiking),
+    ):
+        with st.container(border=True, key=f"lesson-card-{lesson.__name__}"):
+            lesson()
+            show_quiz(model)
