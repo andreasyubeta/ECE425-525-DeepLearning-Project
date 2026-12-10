@@ -1,8 +1,29 @@
-"""Shared heatmap rendering for attention and activation data."""
+"""Shared charts and tables for model outputs."""
 
 import altair as alt
 import pandas as pd
 import streamlit as st
+
+OUTPUT_HIGH = "#ff4b4b"
+OUTPUT_LOW = "#4bffff"
+
+
+def output_scale(*, domain=None, difference=False):
+    """Map low outputs to cyan, high outputs to red, and zero differences to white."""
+    colors = [OUTPUT_LOW, "#ffffff", OUTPUT_HIGH] if difference else [OUTPUT_LOW, OUTPUT_HIGH]
+    return alt.Scale(
+        type="linear", range=colors, zero=False, nice=False,
+        domain=domain if domain is not None else alt.Undefined,
+        domainMid=0 if difference else alt.Undefined,
+    )
+
+
+def show_probability_table(result):
+    probabilities = pd.DataFrame({
+        "Class": [label.capitalize() for label in result["class_labels"]],
+        "Probability": [f"{float(value):.1%}" for value in result["probabilities"]],
+    })
+    st.dataframe(probabilities.style.set_properties(subset=["Probability"], color=OUTPUT_HIGH), hide_index=True)
 
 
 def draw_heatmap(
@@ -24,11 +45,10 @@ def draw_heatmap(
         axis=alt.Axis(labels=show_column_label),
     )
     y_axis = alt.Y("row:O", title=y_title, sort=list(row_labels))
-    scale = alt.Scale(
-        scheme="redblue" if difference else "viridis",
-        domainMid=0 if difference else alt.Undefined,
-        domain=domain if domain is not None else alt.Undefined,
-    )
+    if difference and domain is None:
+        extent = max((abs(cell["value"]) for cell in cells), default=0) or 1
+        domain = [-extent, extent]
+    scale = output_scale(domain=domain, difference=difference)
     tooltip = [
         alt.Tooltip("row:O", title=y_title),
         alt.Tooltip("column:O", title=x_title),

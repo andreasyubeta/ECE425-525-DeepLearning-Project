@@ -3,7 +3,7 @@
 import pandas as pd
 import streamlit as st
 
-from streamlit_app.charts import draw_heatmap
+from streamlit_app.charts import draw_heatmap, show_probability_table
 from streamlit_app.inference import run_inference
 from streamlit_app.snn_views import show_snn_result, snn_controls, update_snn_inference
 
@@ -88,17 +88,11 @@ def show_prediction(result):
     labels = result["class_labels"]
     st.metric("Prediction", labels[result["prediction"]].capitalize())
     st.metric("Confidence", f"{result['confidence']:.1%}")
-    st.dataframe(
-        pd.DataFrame({
-            "Class": [label.capitalize() for label in labels],
-            "Probability": [f"{float(value):.1%}" for value in result["probabilities"]]
-        }),
-        hide_index = True,
-    )
+    show_probability_table(result)
     if result["metrics"]:
         with st.expander("Saved evaluation metrics"):
             for key, value in result["metrics"].items():
-                st.write(f"{METRIC_LABELS[key]}: {value:.2%}")
+                st.html(f'<p>{METRIC_LABELS[key]}: <span class="explorer-output-value">{value:.2%}</span></p>')
 
 def show_view(view, head, result, baseline=None):
     if view == "Prediction":
@@ -123,7 +117,7 @@ def show_view(view, head, result, baseline=None):
         show_column_labels = False
 
     if baseline is not None:
-        st.caption("Difference from FP32: blue = higher, red = lower, white = unchanged.")
+        st.caption("Difference from FP32: cyan = lower, white = unchanged, red = higher.")
     draw_heatmap(
         matrix, token_labels, column_labels, x_title, y_title,
         show_column_label=show_column_labels, difference=baseline is not None,
@@ -183,30 +177,57 @@ def show_evaluation(results):
         )
 
 
+def show_analysis(results, conventional):
+    st.subheader("Analyze: what changes inside")
+    view_column, head_column, difference_column = st.columns(3)
+    view = view_column.radio("What to look at", options=VIEWS, key="intermediate_view")
+    head = head_column.radio(
+        "Attention head", options=range(NUM_HEADS), format_func=head_label,
+        horizontal=True, disabled=view not in VIEWS_HEAD, key="intermediate_head",
+    )
+    show_difference = difference_column.toggle(
+        "Show difference from FP32", key="intermediate_difference",
+        disabled=view == "Prediction" or "FP32" not in results,
+        help="Subtracts FP32 values from the other conventional variants.",
+    )
+    st.info(WHAT_TO_NOTICE[view], icon="💡")
+
+    for column, model_name in zip(st.columns(len(conventional)), conventional):
+        with column:
+            st.markdown(f"#### {model_name}")
+            if model_name == "BNN":
+                layers = results[model_name]["bnn_config"]["binary_layers"]
+                names = ", ".join(BNN_LAYER_LABELS[name] for name in layers)
+                st.caption(f"Binary weights in {names}. Activations and biases stay FP32.")
+            use_baseline = show_difference and model_name != "FP32" and view != "Prediction"
+            show_view(view, head, results[model_name], results.get("FP32") if use_baseline else None)
+
+
 def render():
     st.header("Apply and Analyze", anchor="intermediate")
-    st.write("Run the same sentence through each variant and compare what happens inside the Transformer.")
+    with st.container(border=True, key="lesson-card-compare-input"):
+        st.write("Run the same sentence through each variant and compare what happens inside the Transformer.")
 
-    st.selectbox("Start from an example", options=list(PRESETS), key="preset", on_change=use_preset)
-    with st.form("shared_input_form"):
-        text = st.text_area("Sentence", key="shared_text", placeholder="Type a movie-review sentence here...")
-        selected_models = st.multiselect(
-            "Variants to compare", options=MODEL_NAMES, default=list(MODEL_NAMES),
-            key="intermediate_models",
-        )
-        submitted = st.form_submit_button("Run all variants")
+        st.selectbox("Start from an example", options=list(PRESETS), key="preset", on_change=use_preset)
+        with st.form("shared_input_form"):
+            text = st.text_area("Sentence", key="shared_text", placeholder="Type a movie-review sentence here...")
+            selected_models = st.multiselect(
+                "Variants to compare", options=MODEL_NAMES, default=list(MODEL_NAMES),
+                key="intermediate_models",
+            )
+            submitted = st.form_submit_button("Run all variants", type="primary")
 
-    if submitted:
-        if text.strip():
-            run_all(text, selected_models)
-        else:
-            st.warning("Type a sentence or pick an example first.")
+        if submitted:
+            if text.strip():
+                run_all(text, selected_models)
+            else:
+                st.warning("Type a sentence or pick an example first.")
 
-    submitted_models = st.session_state.get("submitted_models", ())
-    snn_selection = None
-    if "SNN" in selected_models or "SNN" in submitted_models:
-        with st.expander("SNN settings"):
-            snn_selection = snn_controls()
+        submitted_models = st.session_state.get("submitted_models", ())
+        snn_selection = None
+        if "SNN" in selected_models or "SNN" in submitted_models:
+            with st.expander("SNN settings"):
+                snn_selection = snn_controls()
 
     if "submitted_text" not in st.session_state:
         return
@@ -217,46 +238,29 @@ def render():
 
     saved = st.session_state["inference_results"]
     results = {name: saved[name] for name in submitted_models if name in saved}
-    st.caption("Submitted sentence")
-    st.text(submitted_text)
-    if any(result["truncated"] for result in results.values()):
-        st.caption("Long inputs were truncated to the relevant checkpoint's token limit.")
+    with st.container(border=True, key="lesson-card-predictions"):
+        if results:
+            st.subheader("Apply: what each variant predicts")
+        st.caption("Submitted sentence")
+        st.text(submitted_text)
+        if any(result["truncated"] for result in results.values()):
+            st.caption("Long inputs were truncated to the relevant checkpoint's token limit.")
 
-    for model_name, error in st.session_state["inference_errors"].items():
-        st.error(f"Could not run {model_name}: {error}")
-    if not results:
-        return
+        for model_name, error in st.session_state["inference_errors"].items():
+            st.error(f"Could not run {model_name}: {error}")
+        if not results:
+            return
+        show_summary(results)
 
-    st.subheader("Apply: what each variant predicts")
-    show_summary(results)
-    show_evaluation(results)
+    with st.container(border=True, key="lesson-card-validation"):
+        show_evaluation(results)
 
     conventional = [name for name in results if name != "SNN"]
     if conventional:
-        st.subheader("Analyze: what changes inside")
-        view_column, head_column, difference_column = st.columns(3)
-        view = view_column.radio("What to look at", options=VIEWS, key="intermediate_view")
-        head = head_column.radio(
-            "Attention head", options=range(NUM_HEADS), format_func=head_label,
-            horizontal=True, disabled=view not in VIEWS_HEAD, key="intermediate_head",
-        )
-        show_difference = difference_column.toggle(
-            "Show difference from FP32", key="intermediate_difference",
-            disabled=view == "Prediction" or "FP32" not in results,
-            help="Subtracts FP32 values from the other conventional variants.",
-        )
-        st.info(WHAT_TO_NOTICE[view], icon="💡")
-
-        for column, model_name in zip(st.columns(len(conventional)), conventional):
-            with column:
-                st.markdown(f"#### {model_name}")
-                if model_name == "BNN":
-                    layers = results[model_name]["bnn_config"]["binary_layers"]
-                    names = ", ".join(BNN_LAYER_LABELS[name] for name in layers)
-                    st.caption(f"Binary weights in {names}. Activations and biases stay FP32.")
-                use_baseline = show_difference and model_name != "FP32" and view != "Prediction"
-                show_view(view, head, results[model_name], results.get("FP32") if use_baseline else None)
+        with st.container(border=True, key="lesson-card-analysis"):
+            show_analysis(results, conventional)
 
     if "SNN" in results:
-        st.subheader("Analyze SNN activity")
-        show_snn_result(results["SNN"])
+        with st.container(border=True, key="lesson-card-snn-activity"):
+            st.subheader("Analyze SNN activity")
+            show_snn_result(results["SNN"])
