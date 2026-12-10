@@ -19,11 +19,20 @@ before running the trainer. The Streamlit requirements alone do not install
 
 Run the behavior checks with `python3 -m unittest discover -s FP-32 -v`.
 
-`model.py` defines the architecture. Importing it does not load data or run
-training. `Train.py` prepares the shared SST-2 splits and JSON vocabulary, trains
-for five epochs with AdamW (batch size 64, learning rate 0.0003), and saves the
-epoch with the lowest validation loss to `streamlit_app/checkpoints/fp32.pt`.
-The default output path is independent of the terminal's working directory.
+## Training of the shipped checkpoint
+
+The shipped `streamlit_app/checkpoints/fp32.pt` was trained from scratch on all
+60,614 examples in the shared GLUE SST-2 training split. The trainer used
+supervised cross-entropy with AdamW for five epochs, with batch size 64,
+learning rate 0.0003, and seed 42. It evaluated the 6,735-example internal
+validation split after each epoch and saved epoch 5 for its lowest validation
+loss. The 872 labeled examples from the original GLUE validation split serve as
+the held-out test set. The original training run's elapsed time is unavailable.
+[Shared split and vocabulary](../data/README.md)
+
+`Train.py` prepares the splits and vocabulary and saves the lowest-validation-loss
+checkpoint. The default output path is independent of the terminal's working
+directory. Importing `model.py` only defines the architecture.
 
 Training uses CUDA when available and CPU otherwise. You can override settings:
 

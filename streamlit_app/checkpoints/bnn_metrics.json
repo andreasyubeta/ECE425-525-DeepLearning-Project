@@ -1,10 +1,23 @@
 {
-  "epoch": 5,
-  "train_loss": 0.44478537582275746,
-  "validation_loss": 0.43369813906146404,
-  "validation_accuracy": 0.8001484780994803,
-  "test_loss": 0.489552704019284,
-  "test_accuracy": 0.7660550458715596,
+  "epoch": 12,
+  "train_loss": 0.4187581029062038,
+  "validation_loss": 0.41388082033453294,
+  "validation_accuracy": 0.8062360801781737,
+  "validation_examples": 6735,
+  "initial_validation_loss": 5.746781106196958,
+  "initial_validation_accuracy": 0.6418708240534521,
+  "training_config": {
+    "epochs": 12,
+    "batch_size": 64,
+    "learning_rate": 0.0002,
+    "seed": 42,
+    "split_seed": 42,
+    "val_fraction": 0.1,
+    "train_examples": 60614,
+    "device": "cpu"
+  },
+  "test_loss": 0.49462057527052156,
+  "test_accuracy": 0.7580275229357798,
   "model_config": {
     "vocab_size": 6000,
     "max_length": 32,
@@ -24,7 +37,11 @@
     "binary_layers": [
       "q_proj",
       "k_proj",
-      "v_proj"
+      "v_proj",
+      "out_proj",
+      "linear1",
+      "linear2",
+      "classifier"
     ],
     "ste_clip_value": 1.0,
     "binary_during_forward": true,
@@ -32,13 +49,13 @@
     "floating_components": [
       "token_embedding",
       "position_embedding",
-      "out_proj",
-      "linear1",
-      "linear2",
-      "classifier",
+      "biases",
+      "activations",
+      "attention_matmuls",
       "layer_norm",
       "softmax",
-      "residual_add"
+      "residual_add",
+      "mean_pooling"
     ]
   },
   "class_labels": [
@@ -47,18 +64,20 @@
   ],
   "vocabulary_path": "data/vocabulary.json",
   "vocabulary_sha256": "029e5391fd598c7a61d0b7e8fbe381254159be75a037ce645f5d9f18cd8e6c33",
-  "source_fp32_checkpoint": "D:\\ECE425\\Project\\ECE425-525-DeepLearning-Project\\streamlit_app\\checkpoints\\fp32.pt",
+  "source_fp32_checkpoint": "streamlit_app/checkpoints/fp32.pt",
+  "source_fp32_sha256": "448e1ba6bb61d8c4a544494d16be4fe559a7599d68c33e79b62df5951a36b070",
   "source_fp32_epoch": 5,
   "source_fp32_validation_accuracy": 0.8103934669636229,
   "source_fp32_state_bytes": 1683699,
   "training_state_bytes": 1685031,
   "state_size_ratio_vs_fp32": 1.000791115276543,
   "parameter_count": 419650,
-  "binary_weight_count": 12288,
-  "binary_weight_fraction": 0.029281544143929465,
+  "binary_weight_count": 32896,
+  "binary_weight_fraction": 0.07838913380197784,
   "fp32_raw_parameter_bytes": 1678600,
-  "binary_qkv_theoretical_bytes": 1536,
-  "estimated_deployment_bytes": 1630984,
-  "estimated_deployment_size_ratio_vs_fp32": 0.9716335041105684,
-  "operation_type": "binary Q/K/V projections; FP32 remainder"
+  "packed_binary_weight_bytes": 4112,
+  "estimated_deployment_bytes": 1551128,
+  "estimated_deployment_size_ratio_vs_fp32": 0.924060526629334,
+  "operation_type": "binary weights in all seven linear layers; FP32 activations and attention",
+  "test_examples": 872
 }

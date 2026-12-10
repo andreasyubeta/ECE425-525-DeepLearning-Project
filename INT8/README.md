@@ -7,8 +7,18 @@ classifier** as FP32.
 
 ## Quantization approach
 
-The INT8 model starts from `streamlit_app/checkpoints/fp32.pt`. The original
-PyTorch `MultiheadAttention` Q/K/V projection tensor is split into explicit
+The shipped INT8 checkpoint starts from epoch 5 of the FP32 model, which was
+trained from scratch on 60,614 GLUE SST-2 examples. The INT8 stage is a
+post-training conversion with **zero additional training or fine-tuning epochs**.
+PyTorch determines the activation quantization parameters dynamically from the
+inputs to each quantized linear layer, so the conversion stage uses the source
+weights and requires no calibration dataset. The original conversion's elapsed
+time is unavailable. A separate evaluation of the shipped INT8 checkpoint
+measured **81.04% accuracy** on the shared 6,735-example SST-2 validation holdout.
+[Source FP32 training](../FP-32/README.md#training-of-the-shipped-checkpoint) ·
+[Shared validation report](../streamlit_app/checkpoints/validation_metrics.json)
+
+The original PyTorch `MultiheadAttention` Q/K/V projection tensor is split into explicit
 `q_proj`, `k_proj`, and `v_proj` Linear layers, while the original attention
 output projection, two FFN Linear layers, and classifier are mapped directly.
 Before quantization, this explicit implementation is numerically equivalent to
@@ -27,7 +37,7 @@ Post-training dynamic INT8 quantization is then applied to these Linear layers:
 Their weights are stored as `qint8`. Dynamic quantized Linear modules accept and
 return floating tensors, so embeddings, attention score matrix multiplication,
 softmax, residual addition, LayerNorm, positional embeddings, and mean pooling
-remain floating-point. No INT8 retraining is required.
+remain floating-point.
 
 > PyTorch is migrating quantization development toward TorchAO. The eager
 > `torch.ao.quantization.quantize_dynamic` API is used here because it is simple,

@@ -38,6 +38,33 @@ class StreamlitAppTests(unittest.TestCase):
             self.assertEqual(list(table["Class"]), ["Negative", "Positive"])
             self.assertEqual(list(table["Probability"]), [f"{float(p):.1%}" for p in result["probabilities"]])
 
+    def test_evaluation_table_compares_all_four_variants(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        app.text_area(key="shared_text").set_value("A wonderful movie!")
+        run_variants(app)
+        self.assertFalse(app.exception)
+        self.assertFalse(app.error)
+
+        estimates = next(frame.value for frame in app.dataframe if "Forward bit ops (est.)" in frame.value)
+        rows = estimates.set_index("Variant")
+        self.assertEqual(list(rows.index), [*CONVENTIONAL_MODELS, "SNN"])
+        self.assertEqual(
+            list(rows["Validation source"]), ["Shared SST-2 holdout (6,735 examples)"] * 4,
+        )
+        self.assertEqual(list(rows["Tokens"]), [4] * 4)
+        self.assertEqual(rows.loc["BNN", "Forward bit ops (est.)"], "10,559,488")
+        self.assertTrue(any(
+            "Binary weights in query, key, value, attention output, first feed-forward, second feed-forward, classifier"
+            in caption.value for caption in app.caption
+        ))
+        for name, expected_bytes in {"FP32": 1_678_600, "INT8": 1_579_912, "BNN": 1_551_128, "SNN": 1_815_816}.items():
+            metrics = app.session_state["inference_results"][name]["evaluation"]
+            self.assertIsNotNone(metrics["validation_accuracy"])
+            self.assertEqual(metrics["deployment_bytes"], expected_bytes)
+            self.assertEqual(rows.loc[name, "Validation accuracy"], f"{metrics['validation_accuracy']:.2%}")
+            self.assertEqual(rows.loc[name, "Parameter memory (est.)"], f"{expected_bytes / 1024**2:.2f} MiB")
+            self.assertEqual(rows.loc[name, "Forward bit ops (est.)"], f"{metrics['forward_bit_operations']:,}")
+
     def test_all_heatmaps_heads_and_differences_reuse_submitted_results(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
         app.multiselect(key="intermediate_models").set_value(list(CONVENTIONAL_MODELS))

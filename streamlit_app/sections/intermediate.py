@@ -36,18 +36,24 @@ WHAT_TO_NOTICE = {
 
     "V" : "Value vectors: the information each word passes on. Differences here change what attention blends together.",
 
-    "FFN" : "Feed-forward activations after ReLU. BNN leaves this layer in FP32, so any change "
-    "you see was passed down from the binarized attention above it.",
+    "FFN" : "Compare the feed-forward activations after ReLU. The shipped BNN uses binary "
+    "weights for both feed-forward projections and keeps the activations in FP32.",
 }
 
 METRIC_LABELS = {
-    "validation_accuracy" : "Validation Accuracy",
+    "validation_accuracy" : "Checkpoint validation accuracy",
     "test_accuracy" : "Test Accuracy",
     "state_size_ratio_vs_fp32" : "Serialized state size relative to FP32",
     "estimated_deployment_size_ratio_vs_fp32" : "Estimated deployment parameter size in relation to FP32",
-    "binary_weight_fraction" : "Fraction of trainable paramaters stored as binary at deployment",
+    "binary_weight_fraction" : "Fraction of trainable parameters packed at one bit in the deployment estimate",
 
 }
+
+BNN_LAYER_LABELS = {
+    "q_proj": "query", "k_proj": "key", "v_proj": "value", "out_proj": "attention output",
+    "linear1": "first feed-forward", "linear2": "second feed-forward", "classifier": "classifier",
+}
+
 
 def head_label(head_index):
     return f"Head {head_index + 1}"
@@ -140,6 +146,43 @@ def show_summary(results):
         rows.append(row)
     st.dataframe(pd.DataFrame(rows), hide_index = True)
 
+def show_evaluation(results):
+    st.subheader("Validation and deployment estimates")
+    rows = []
+    for model_name, result in results.items():
+        metrics = result["evaluation"]
+        accuracy = metrics["validation_accuracy"]
+        validation_scope = metrics["validation_source"]
+        if metrics["validation_examples"] is not None:
+            validation_scope += f" ({metrics['validation_examples']:,} examples)"
+        rows.append({
+            "Variant": model_name,
+            "Validation accuracy": f"{accuracy:.2%}" if accuracy is not None else "Unavailable",
+            "Validation source": validation_scope if accuracy is not None else "—",
+            "Parameter memory (est.)": f"{metrics['deployment_bytes'] / 1024**2:.2f} MiB",
+            "Forward bit ops (est.)": f"{metrics['forward_bit_operations']:,}",
+            "Tokens": metrics["tokens"],
+            "SNN timesteps": str(metrics["timesteps"] or "—"),
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True)
+    st.caption(
+        "Validation accuracy uses the checkpoint's trained settings. "
+        "Forward estimates use the submitted token counts and current SNN timesteps."
+    )
+    with st.expander("How the estimates are calculated"):
+        st.write(
+            "Parameter memory counts stored weights and biases. INT8 uses eight-bit linear weights, "
+            "BNN assumes one bit per binary linear weight, and SNN keeps FP32 weights. "
+            "The estimate excludes activations, quantization metadata, and runtime overhead."
+        )
+        st.write(
+            "Forward bit operations estimate dense linear and attention arithmetic at each variant's "
+            "operand widths. Each multiply-accumulate costs the product of the two operand widths "
+            "plus the accumulator width. Embedding lookups, nonlinearities, neuron updates, padding, "
+            "and visualization work are outside this estimate."
+        )
+
+
 def render():
     st.header("Apply and Analyze", anchor="intermediate")
     st.write("Run the same sentence through each variant and compare what happens inside the Transformer.")
@@ -186,6 +229,7 @@ def render():
 
     st.subheader("Apply: what each variant predicts")
     show_summary(results)
+    show_evaluation(results)
 
     conventional = [name for name in results if name != "SNN"]
     if conventional:
@@ -206,6 +250,10 @@ def render():
         for column, model_name in zip(st.columns(len(conventional)), conventional):
             with column:
                 st.markdown(f"#### {model_name}")
+                if model_name == "BNN":
+                    layers = results[model_name]["bnn_config"]["binary_layers"]
+                    names = ", ".join(BNN_LAYER_LABELS[name] for name in layers)
+                    st.caption(f"Binary weights in {names}. Activations and biases stay FP32.")
                 use_baseline = show_difference and model_name != "FP32" and view != "Prediction"
                 show_view(view, head, results[model_name], results.get("FP32") if use_baseline else None)
 
