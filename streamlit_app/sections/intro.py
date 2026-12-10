@@ -51,8 +51,8 @@ VARIANTS = pd.DataFrame([
                      "integers after training. No retraining.",
      "Status": "Ready"},
     {"Variant": "BNN", "What it is": "Binarized variant",
-     "How it works": "Starts from FP32, then forces the Q, K and V weights to +1 or -1 "
-                     "and fine-tunes so the model adapts.",
+     "How it works": "Fine-tunes the trained FP32 model with +1 or -1 weights in all seven "
+                     "linear layers and FP32 activations.",
      "Status": "Ready"},
     {"Variant": "SNN", "What it is": "Spiking variant",
      "How it works": "Neurons pass information as on/off spikes over several timesteps, "

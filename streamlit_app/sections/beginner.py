@@ -34,10 +34,10 @@ QUIZ = [
       "The same trained model with different precisions",
       "INT8 rounds the trained FP32 weights after training, nothing is retrained"),
 
-    ("In the BNN, which values can the Q, K and V weights take?",
+    ("In the BNN, which values can the linear weights take during inference?",
      ["0 or 1", "Any decimal number", "-1 or +1", "-128 to 127"],
      "-1 or +1",
-     "sign(w) keeps only the sign off each weight"),
+     "sign(w) keeps only the sign of each weight"),
 
     ("When does a spiking neuron fire?",
      ["Every timestep", 
@@ -164,12 +164,13 @@ def show_quantization():
 
 def show_binarization():
     st.subheader("4. Binary Neural Networks (BNN)")
-    st.markdown("A BNN makes each weight keep **only its sign**.")
+    st.markdown("A binary-weight layer uses each weight's **sign** during the forward pass.")
 
     st.latex(r"w_b = \text{sign}(w) = \begin{cases} +1 & w \ge 0 \\ -1 & w < 0 \end{cases}")
     st.markdown(
         "Multiplying by +1 or -1 needs no multiplier at all: $x \\times (+1) = x$ and $x \\times (-1) = -x$. "
-        "So the expensive multiplications in those layers become simple additions and subtractions.\n\n"
+        "A packed deployment kernel can use those signs to choose additions or subtractions. "
+        "This app feeds FP32 sign tensors through PyTorch's linear kernel.\n\n"
         "**The training problem:** sign(w) is flat everywhere, so its slope (gradient) is zero and normal "
         "training can't learn. The **straight-through estimator (STE)** gets around this. The forward pass "
         "uses $w_b$, but the backward pass pretends the sign function wasn't there, as long as the weight is between -1 and 1:"
@@ -181,7 +182,9 @@ def show_binarization():
         "- $\\partial L / \\partial w_b$: how the loss changes with the binary weight\n"
         "- $\\mathbf{1}_{|w| \\le 1}$: 1 if the hidden weight is within ±1, otherwise 0 (stops weights drifting forever)\n\n"
         "The model keeps hidden FP32 weights for learning and uses their signs for predicting. "
-        "**Our BNN binarizes only the Q, K and V weights**; everything else stays FP32."
+        "**Our BNN binarizes the weights of all seven linear layers**. This includes the Q, K, V "
+        "and attention output projections, both feed-forward layers, and the sentiment classifier. "
+        "Activations, biases, embeddings, normalization and softmax stay FP32."
     )
     st.dataframe(
         pd.DataFrame({

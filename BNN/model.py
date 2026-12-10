@@ -2,7 +2,7 @@
 
 The BNN keeps the same embeddings, encoder dimensions, feed-forward network,
 normalization, residual path, pooling, and classifier as the FP32 baseline.
-Only the query/key/value projection *weights* are binarized during propagation.
+The attention projections, feed-forward layers, and classifier use binary weights.
 The underlying trainable parameters stay FP32 so an STE can update them.
 """
 
@@ -29,7 +29,8 @@ NUM_HEADS = 2
 HEAD_DIM = EMBED_DIM // NUM_HEADS
 FF_DIM = 128
 NUM_CLASSES = 2
-BINARY_LAYER_NAMES = ("q_proj", "k_proj", "v_proj")
+QKV_LAYER_NAMES = ("q_proj", "k_proj", "v_proj")
+BINARY_LAYER_NAMES = (*QKV_LAYER_NAMES, "out_proj", "linear1", "linear2", "classifier")
 STE_CLIP_VALUE = 1.0
 
 
@@ -125,10 +126,13 @@ class BNNOutputs:
 
 
 class BNNSentimentTransformer(nn.Module):
-    """FP32 baseline architecture with binary Q/K/V projection weights."""
+    """FP32 baseline architecture with binary linear weights."""
 
-    def __init__(self, dropout: float = 0.1) -> None:
+    def __init__(self, dropout: float = 0.1, *, binary_layers=BINARY_LAYER_NAMES) -> None:
         super().__init__()
+        self.binary_layers = tuple(binary_layers)
+        if self.binary_layers not in (QKV_LAYER_NAMES, BINARY_LAYER_NAMES):
+            raise ValueError("BNN must binarize Q/K/V or all seven linear layers.")
         self.dropout_probability = float(dropout)
 
         self.token_embedding = nn.Embedding(
@@ -137,25 +141,28 @@ class BNNSentimentTransformer(nn.Module):
         self.position_embedding = nn.Embedding(MAX_LENGTH, EMBED_DIM, dtype=torch.float32)
         self.embedding_dropout = nn.Dropout(dropout)
 
-        # Scope from the project report: start by binarizing Q/K/V projections.
         self.q_proj = BinaryLinear(EMBED_DIM, EMBED_DIM)
         self.k_proj = BinaryLinear(EMBED_DIM, EMBED_DIM)
         self.v_proj = BinaryLinear(EMBED_DIM, EMBED_DIM)
 
-        # Everything below stays FP32 so comparisons isolate the Q/K/V change.
-        self.out_proj = nn.Linear(EMBED_DIM, EMBED_DIM, dtype=torch.float32)
+        def linear(name, in_features, out_features):
+            if name in self.binary_layers:
+                return BinaryLinear(in_features, out_features)
+            return nn.Linear(in_features, out_features, dtype=torch.float32)
+
+        self.out_proj = linear("out_proj", EMBED_DIM, EMBED_DIM)
         self.attention_dropout = nn.Dropout(dropout)
         self.dropout1 = nn.Dropout(dropout)
         self.norm1 = nn.LayerNorm(EMBED_DIM, dtype=torch.float32)
 
-        self.linear1 = nn.Linear(EMBED_DIM, FF_DIM, dtype=torch.float32)
+        self.linear1 = linear("linear1", EMBED_DIM, FF_DIM)
         self.activation = nn.ReLU()
         self.ffn_dropout = nn.Dropout(dropout)
-        self.linear2 = nn.Linear(FF_DIM, EMBED_DIM, dtype=torch.float32)
+        self.linear2 = linear("linear2", FF_DIM, EMBED_DIM)
         self.dropout2 = nn.Dropout(dropout)
         self.norm2 = nn.LayerNorm(EMBED_DIM, dtype=torch.float32)
 
-        self.classifier = nn.Linear(EMBED_DIM, NUM_CLASSES, dtype=torch.float32)
+        self.classifier = linear("classifier", EMBED_DIM, NUM_CLASSES)
 
     @staticmethod
     def _validate_input(input_ids: torch.Tensor) -> torch.Tensor:
@@ -213,9 +220,9 @@ class BNNSentimentTransformer(nn.Module):
         self.load_state_dict(mapped, strict=True)
 
     def clamp_binary_parameters_(self) -> None:
-        """Keep latent Q/K/V weights inside the STE pass-through range."""
+        """Keep the latent binary-layer weights inside the STE pass-through range."""
         with torch.no_grad():
-            for name in BINARY_LAYER_NAMES:
+            for name in self.binary_layers:
                 getattr(self, name).weight.clamp_(-STE_CLIP_VALUE, STE_CLIP_VALUE)
 
     def _split_heads(self, tensor: torch.Tensor) -> torch.Tensor:
@@ -325,7 +332,11 @@ def build_bnn_from_fp32_checkpoint(checkpoint_path: str | Path) -> tuple[BNNSent
 def load_bnn_checkpoint(checkpoint_path: str | Path) -> tuple[BNNSentimentTransformer, dict[str, Any]]:
     checkpoint = torch.load(Path(checkpoint_path), map_location="cpu", weights_only=True)
     config = checkpoint.get("model_config", {})
-    model = BNNSentimentTransformer(dropout=float(config.get("dropout", 0.1)))
+    binarization = checkpoint.get("binarization_config", {})
+    model = BNNSentimentTransformer(
+        dropout=float(config.get("dropout", 0.1)),
+        binary_layers=binarization.get("binary_layers", QKV_LAYER_NAMES),
+    )
     model.load_state_dict(checkpoint["model_state_dict"], strict=True)
     model.clamp_binary_parameters_()
     model.eval()
