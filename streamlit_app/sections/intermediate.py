@@ -41,7 +41,7 @@ WHAT_TO_NOTICE = {
 }
 
 METRIC_LABELS = {
-    "validation_accuracy" : "Validation Accuracy",
+    "validation_accuracy" : "Checkpoint validation accuracy",
     "test_accuracy" : "Test Accuracy",
     "state_size_ratio_vs_fp32" : "Serialized state size relative to FP32",
     "estimated_deployment_size_ratio_vs_fp32" : "Estimated deployment parameter size in relation to FP32",
@@ -140,6 +140,43 @@ def show_summary(results):
         rows.append(row)
     st.dataframe(pd.DataFrame(rows), hide_index = True)
 
+def show_evaluation(results):
+    st.subheader("Validation and deployment estimates")
+    rows = []
+    for model_name, result in results.items():
+        metrics = result["evaluation"]
+        accuracy = metrics["validation_accuracy"]
+        validation_scope = metrics["validation_source"]
+        if metrics["validation_examples"] is not None:
+            validation_scope += f" ({metrics['validation_examples']:,} examples)"
+        rows.append({
+            "Variant": model_name,
+            "Validation accuracy": f"{accuracy:.2%}" if accuracy is not None else "Unavailable",
+            "Validation source": validation_scope if accuracy is not None else "—",
+            "Parameter memory (est.)": f"{metrics['deployment_bytes'] / 1024**2:.2f} MiB",
+            "Forward bit ops (est.)": f"{metrics['forward_bit_operations']:,}",
+            "Tokens": metrics["tokens"],
+            "SNN timesteps": str(metrics["timesteps"] or "—"),
+        })
+    st.dataframe(pd.DataFrame(rows), hide_index=True)
+    st.caption(
+        "Validation accuracy uses the checkpoint's trained settings. "
+        "Forward estimates use the submitted token counts and current SNN timesteps."
+    )
+    with st.expander("How the estimates are calculated"):
+        st.write(
+            "Parameter memory counts stored weights and biases. INT8 uses eight-bit linear weights, "
+            "BNN packs the Q/K/V weights at one bit, and SNN keeps FP32 weights. "
+            "The estimate excludes activations, quantization metadata, and runtime overhead."
+        )
+        st.write(
+            "Forward bit operations estimate dense linear and attention arithmetic at each variant's "
+            "operand widths. Each multiply-accumulate costs the product of the two operand widths "
+            "plus the accumulator width. Embedding lookups, nonlinearities, neuron updates, padding, "
+            "and visualization work are outside this estimate."
+        )
+
+
 def render():
     st.header("Apply and Analyze", anchor="intermediate")
     st.write("Run the same sentence through each variant and compare what happens inside the Transformer.")
@@ -186,6 +223,7 @@ def render():
 
     st.subheader("Apply: what each variant predicts")
     show_summary(results)
+    show_evaluation(results)
 
     conventional = [name for name in results if name != "SNN"]
     if conventional:
