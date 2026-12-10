@@ -440,11 +440,21 @@
     gap: 0.85rem;
 }
 
+.explorer-matching-models {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    gap: 0.85rem;
+}
+
+.explorer-matching-models > .explorer-model-card {
+    max-inline-size: 22rem;
+}
+
 .explorer-model-card {
     display: flex;
     flex-direction: column;
     gap: 0.55rem;
-    aspect-ratio: 5 / 7;
+    min-block-size: 19.6rem;
     padding: 0.8rem;
     border: 1px solid rgba(0, 0, 0, 0.15);
     border-radius: 0.9rem;

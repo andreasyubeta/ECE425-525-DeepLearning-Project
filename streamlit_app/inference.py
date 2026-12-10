@@ -19,13 +19,25 @@ if str(PROJECT_ROOT) not in sys.path:
 from data.preprocessing import (
     DEFAULT_VOCABULARY_PATH, MAX_LENGTH, VOCAB_SIZE, Vocabulary, load_checkpoint_vocabulary,
 )
+from quantized_embeddings import PackedBinaryEmbedding, PackedInt8Embedding, token_embedding_storage_bytes
+from training_metrics import model_statistics
 
 from streamlit_app.metrics import (
     VALIDATION_REPORT, checkpoint_validation, deployment_parameter_bytes, forward_bit_operations,
 )
 
 CHECKPOINT_DIRECTORY = Path(__file__).resolve().parent / "checkpoints"
-SUPPORTED_MODELS = ("FP32", "INT8", "SNN", "BNN")
+CHECKPOINT_FILENAMES = {
+    "FP32": "fp32_finetuned.pt",
+    "INT8": "int8.pt",
+    "SNN": "snn.pt",
+    "BNN": "bnn.pt",
+}
+SUPPORTED_MODELS = tuple(CHECKPOINT_FILENAMES)
+
+
+def default_checkpoint_path(model_name: str) -> Path:
+    return CHECKPOINT_DIRECTORY / CHECKPOINT_FILENAMES[model_name]
 
 
 @dataclass
@@ -79,7 +91,17 @@ def validate_metadata(metadata: dict) -> None:
 
 def _with_checkpoint_metrics(model_name, model, vocabulary, metadata, checkpoint_path):
     evaluation = checkpoint_validation(Path(checkpoint_path), metadata)
-    evaluation["deployment_bytes"] = deployment_parameter_bytes(model_name, model, metadata)
+    statistics = model_statistics(model)
+    evaluation["parameter_count"] = statistics["parameter_count"]
+    evaluation["deployment_bytes"] = deployment_parameter_bytes(
+        model_name, model, metadata, storage_bytes=statistics["parameter_storage_bytes"],
+    )
+    embedding = model.token_embedding
+    evaluation["token_embedding_bytes"] = token_embedding_storage_bytes(embedding)
+    evaluation["token_embedding_precision"] = {
+        PackedInt8Embedding: "INT8 + row scales",
+        PackedBinaryEmbedding: "1-bit packed",
+    }.get(type(embedding), "FP32")
     return LoadedModel(model.cpu().eval(), vocabulary, metadata, evaluation)
 
 
@@ -119,7 +141,7 @@ def load_model(model_name, checkpoint_path=None, vocabulary_path=DEFAULT_VOCABUL
     """Reuse a loaded model until its checkpoint, vocabulary, or report changes."""
     if model_name not in SUPPORTED_MODELS:
         raise ValueError(f"{model_name} inference is not available yet.")
-    checkpoint_path = Path(checkpoint_path or CHECKPOINT_DIRECTORY / f"{model_name.lower()}.pt").resolve()
+    checkpoint_path = Path(checkpoint_path or default_checkpoint_path(model_name)).resolve()
     vocabulary_path = Path(vocabulary_path).resolve()
     checkpoint_stat = checkpoint_path.stat()
     vocabulary_stat = vocabulary_path.stat()
@@ -167,6 +189,7 @@ def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=
         "metrics": {
             key: loaded.metadata[key]
             for key in (
+                "initial_validation_accuracy",
                 "validation_accuracy",
                 "test_accuracy",
                 "state_size_ratio_vs_fp32",

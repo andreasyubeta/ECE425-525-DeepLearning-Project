@@ -5,6 +5,7 @@ import streamlit as st
 
 from streamlit_app.charts import draw_heatmap, show_probability_table
 from streamlit_app.inference import run_inference
+from streamlit_app.metrics import format_memory
 from streamlit_app.run_cards import show_run_cards
 from streamlit_app.snn_views import show_snn_result, snn_controls, update_snn_inference
 
@@ -42,11 +43,12 @@ WHAT_TO_NOTICE = {
 }
 
 METRIC_LABELS = {
+    "initial_validation_accuracy" : "Validation accuracy before fine-tuning",
     "validation_accuracy" : "Checkpoint validation accuracy",
     "test_accuracy" : "Test Accuracy",
-    "state_size_ratio_vs_fp32" : "Serialized state size relative to FP32",
+    "state_size_ratio_vs_fp32" : "Serialized state size relative to the original FP32 checkpoint",
     "estimated_deployment_size_ratio_vs_fp32" : "Estimated deployment parameter size in relation to FP32",
-    "binary_weight_fraction" : "Fraction of trainable parameters packed at one bit in the deployment estimate",
+    "binary_weight_fraction" : "Share of parameters counted at one bit in the deployment estimate",
 
 }
 
@@ -154,7 +156,9 @@ def show_evaluation(results):
             "Variant": model_name,
             "Validation accuracy": f"{accuracy:.2%}" if accuracy is not None else "Unavailable",
             "Validation source": validation_scope if accuracy is not None else "—",
-            "Parameter memory (est.)": f"{metrics['deployment_bytes'] / 1024**2:.2f} MiB",
+            "Parameter memory (est.)": format_memory(metrics["deployment_bytes"]),
+            "Token embedding": metrics["token_embedding_precision"],
+            "Token embedding memory": format_memory(metrics["token_embedding_bytes"]),
             "Forward bit ops (est.)": f"{metrics['forward_bit_operations']:,}",
             "Tokens": metrics["tokens"],
             "SNN timesteps": str(metrics["timesteps"] or "—"),
@@ -166,9 +170,11 @@ def show_evaluation(results):
     )
     with st.expander("How the estimates are calculated"):
         st.write(
-            "Parameter memory counts stored weights and biases. INT8 uses eight-bit linear weights, "
-            "BNN assumes one bit per binary linear weight, and SNN keeps FP32 weights. "
-            "The estimate excludes activations, quantization metadata, and runtime overhead."
+            "Parameter memory includes stored weights, biases, and INT8 token row scales. "
+            "The shipped INT8 and BNN checkpoints store their token embedding tables at eight bits "
+            "and one bit respectively. "
+            "The BNN estimate also assumes one bit per binary linear weight. The estimate excludes activations, "
+            "backend packing overhead, vocabulary storage, and runtime allocations."
         )
         st.write(
             "Forward bit operations estimate dense linear and attention arithmetic at each variant's "
@@ -189,7 +195,7 @@ def show_analysis(results, conventional):
     show_difference = difference_column.toggle(
         "Show difference from FP32", key="intermediate_difference",
         disabled=view == "Prediction" or "FP32" not in results,
-        help="Subtracts FP32 values from the other conventional variants.",
+        help="Subtracts values from the fine-tuned FP32 model when comparing the other conventional variants.",
     )
     st.info(WHAT_TO_NOTICE[view], icon="💡")
 
@@ -199,7 +205,8 @@ def show_analysis(results, conventional):
             if model_name == "BNN":
                 layers = results[model_name]["bnn_config"]["binary_layers"]
                 names = ", ".join(BNN_LAYER_LABELS[name] for name in layers)
-                st.caption(f"Binary weights in {names}. Activations and biases stay FP32.")
+                embedding = results[model_name]["evaluation"]["token_embedding_precision"]
+                st.caption(f"Binary weights in {names}. Token embeddings use {embedding}. Activations and biases use FP32.")
             use_baseline = show_difference and model_name != "FP32" and view != "Prediction"
             show_view(view, head, results[model_name], results.get("FP32") if use_baseline else None)
 

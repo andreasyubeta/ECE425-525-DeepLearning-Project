@@ -5,11 +5,12 @@ Training and conversion automatically write metrics relative to the repository:
 | Model | File | Operation |
 | --- | --- | --- |
 | FP32 | `logs/fp32_efficiency.jsonl` | Training, including each epoch and validation |
-| INT8 | `logs/int8_efficiency.jsonl` | Conversion from FP32, optional validation/test evaluation, and export |
+| FP32 fine-tuning | `logs/fp32_finetuning_efficiency.jsonl` | Training from an existing FP32 checkpoint and per-epoch validation |
+| INT8 | `logs/int8_efficiency.jsonl` | FP32 conversion, embedding-aware fine-tuning, validation/test evaluation, and export |
 | SNN | `logs/snn_efficiency.jsonl` | Training, including per-stage firing rates and sparsity |
-| BNN | `streamlit_app/checkpoints/bnn_metrics.json` | Checkpoint evaluation and binary-weight metrics |
+| BNN | `streamlit_app/checkpoints/bnn_metrics.json` | Fine-tuning settings and duration, evaluation, and binary weight/embedding storage |
 
-Each run using the shared logger **replaces that model's previous log**, including when a run
+Each run using the shared logger **replaces its previous log**, including when a run
 fails during data preparation. It does not append past runs. Invalid command
 arguments are rejected before starting a run. Other models' files are preserved.
 Generated JSONL files are ignored by Git; this README is tracked.
@@ -32,14 +33,17 @@ Every line is a JSON object with a UTC timestamp, model, operation, and event:
 
 - `run_started`: device, Python/PyTorch versions, platform, and run settings.
 - `model`: logical parameter count and parameter storage bytes, including packed
-  INT8 linear weights. Storage excludes buffers, optimizer state, and serialization
-  metadata; checkpoint/state sizes are measured separately.
+  INT8 linear weights, token weights, and token row scales. Optimizer state and
+  serialization overhead are outside the count. Checkpoint/state sizes are
+  measured separately.
 - `phase`: elapsed wall time, process CPU time, and process peak resident memory.
   Training/evaluation phases also include examples/second, batches/second, average
   milliseconds/batch, loss, and accuracy. FP32 training includes non-padding input
   tokens/second. Data preparation and model setup are timed separately.
 - `epoch` (FP32): training and validation loss/accuracy, separate training/validation
   times, epoch elapsed time including checkpoint export when selected, and training throughput.
+- `epoch` (INT8): training loss with 8-bit token rows and validation loss/accuracy
+  using the packed CPU export at the end of the epoch.
 - `epoch` (SNN): classification loss, accuracy, firing rates, and spike counts for
   training and validation. Overall firing and spike counts count the final block output once.
 - `checkpoint_saved` (FP32): selected epoch, export time, path, and file size in bytes.
@@ -61,10 +65,9 @@ per-run peak. RSS is `null` on unsupported platforms. CUDA runs additionally res
 and report peak allocated/reserved device memory, and synchronize around timings
 so asynchronous GPU work is included. CPU runs do not report GPU memory.
 
-INT8 is post-training conversion, not optimization over training epochs. Its
-conversion time and evaluation throughput describe those operations; they should
-not be interpreted as directly comparable training speed against FP32 epochs.
-Skipping evaluation leaves its loss/accuracy values `null` and creates no
-evaluation timing records.
+INT8 records conversion and fine-tuning separately. The fine-tuning phase includes
+the pre-training validation evaluation and the per-epoch export and evaluation.
+Use `--epochs 0` for conversion with validation and test, or `--skip-evaluation`
+for conversion alone. The latter leaves loss and accuracy values `null`.
 
 Run the shared logger checks with `python3 -m unittest test_training_metrics -v`.

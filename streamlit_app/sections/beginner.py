@@ -30,10 +30,11 @@ QUIZZES = {
             "Signed INT8 has 256 possible values, from −128 to 127.",
         ),
         (
-            "In this module, FP32 and INT8 are...",
-            ("Two separately trained models", "The same trained model with different precisions", "Two different datasets"),
-            "The same trained model with different precisions",
-            "INT8 rounds the FP32 linear weights after training.",
+            "Where does the INT8 model start?",
+            ("A random initialization", "The trained FP32 checkpoint", "Two different datasets"),
+            "The trained FP32 checkpoint",
+            "It starts from the original FP32 checkpoint, fine-tunes with 8-bit token rows, "
+            "and packs the linear weights for inference.",
         ),
     ),
     "BNN": (
@@ -46,10 +47,21 @@ QUIZZES = {
     ),
     "SNN": (
         (
-            "When does a spiking neuron fire?",
+            "When does the neuron in the fixed-reset example fire?",
             ("Every timestep", "Only when its input is negative", "When its membrane potential reaches the threshold"),
             "When its membrane potential reaches the threshold",
-            "The neuron integrates its input, fires at the threshold, and then resets.",
+            "In this example, the neuron fires when its voltage reaches the threshold and then resets to zero.",
+        ),
+        (
+            "When does a neuron in our model fire, and what happens to its voltage?",
+            (
+                "It fires above the threshold and resets its voltage to zero.",
+                "It fires above the threshold and subtracts the threshold from its voltage.",
+                "It fires every timestep and leaves its voltage unchanged.",
+            ),
+            "It fires above the threshold and subtracts the threshold from its voltage.",
+            "Resetting to zero is common in introductory fixed-reset LIF examples. "
+            "Our neuron immediately subtracts the threshold value, preserving the excess voltage.",
         ),
     ),
 }
@@ -142,7 +154,8 @@ def show_quantization():
         "- $s$: the **scale**, the real-world size of one integer step\n"
         "- $q$: the integer actually stored (-127 to 127)\n"
         "- $\\hat{w}$: the value the model computes with; $w - \\hat{w}$ is the **rounding error**\n\n"
-        "Our INT8 variant does this to the linear layers *after* training, so it is the same model with rounded weights. "
+        "Our INT8 variant fine-tunes the model with 8-bit token embeddings. "
+        "It also packs the seven linear weight tensors to 8 bits for inference. "
         "Try fewer bits below to see the rounding error grow."
     )
 
@@ -189,9 +202,10 @@ def show_binarization():
         "- $\\partial L / \\partial w_b$: how the loss changes with the binary weight\n"
         "- $\\mathbf{1}_{|w| \\le 1}$: 1 if the hidden weight is within ±1, otherwise 0 (stops weights drifting forever)\n\n"
         "The model keeps hidden FP32 weights for learning and uses their signs for predicting. "
-        "**Our BNN binarizes the weights of all seven linear layers**. This includes the Q, K, V "
+        "**Our BNN binarizes the token embedding table and the weights of all seven linear layers**. "
+        "This includes the Q, K, V "
         "and attention output projections, both feed-forward layers, and the sentiment classifier. "
-        "Activations, biases, embeddings, normalization and softmax stay FP32."
+        "Activations, biases, position embeddings, normalization and softmax use FP32."
     )
     st.dataframe(
         pd.DataFrame({
@@ -206,19 +220,20 @@ def show_binarization():
 def show_spiking():
     st.subheader("5. Spiking Neural Networks (SNN)")
     st.markdown(
-        "Normal neurons output a number every time. **Spiking neurons** build up a charge over several" \
-        " **timesteps** and only send a signal (a **spike**, 1 or 0) " \
-        "when the charge crosses a **threshold**. The most common model is the **leaky-integrate-and-fire (LIF)** neuron:"
+        "A **leaky integrate-and-fire (LIF)** neuron keeps a membrane voltage across timesteps. "
+        "At each step it keeps a fraction of the previous voltage, adds input current, and checks "
+        "a firing threshold. A spike is encoded as 1. A 0 means no spike."
     )
 
-    st.latex(r"V[t] = \beta \, V[t-1] + I[t] \qquad \text{spike if } V[t] \ge \theta, \text{ then } V \leftarrow 0")
+    st.latex(r"V_{\text{pre}}[t] = \beta \, V[t-1] + I[t]")
     st.markdown(
-        "- $V[t]$: membrane potential (stored charge) at timestep $t$\n"
-        "- $\\beta$: leak factor between 0 and 1; charge slowly drains away\n"
-        "- $I[t]$: input current arriving at timestep $t$\n"
-        "- $\\theta$: firing threshold\n\n"
-        "Because a neuron that doesn't spike does no work, SNNs can save energy, especially on special "
-        "neuromorphic chips. More timesteps give more accurate results but take longer."
+        "$V_{\\text{pre}}[t]$ is the voltage before reset, $\\beta$ is the fraction of voltage retained "
+        "from the previous timestep, $I[t]$ is the input current, and $\\theta$ is the firing threshold.\n\n"
+        "In the **fixed-reset example** below, the neuron fires when the voltage reaches or exceeds "
+        "the threshold and resets to a fixed voltage of zero. Our model uses **discrete-time LIF with "
+        "immediate subtractive reset** (snntorch.Leaky). It fires only when the voltage is strictly above "
+        "the threshold and immediately subtracts that threshold. For a voltage of 1.084 and a threshold "
+        "of 1.0, the fixed reset leaves 0.000 and our neuron leaves 0.084."
     )
 
     potentials, spikes = simulate_lif(np.full(20, 0.35), leak=0.8, threshold=1.0)
@@ -227,15 +242,26 @@ def show_spiking():
         "Membrane potential": potentials,
         "Spike": spikes,
     })
-    line = alt.Chart(data).mark_line(point=True).encode(x="Timestep:Q", y=alt.Y("Membrane potential:Q"))
+    voltage_axis = alt.Y("Membrane potential:Q", title="Membrane voltage before reset")
+    line = alt.Chart(data).mark_line(point=True).encode(x="Timestep:Q", y=voltage_axis)
     threshold = alt.Chart(pd.DataFrame({"y": [1.0]})).mark_rule(strokeDash=[4, 4], color="red").encode(y="y:Q")
     fired = alt.Chart(data[data["Spike"]]).mark_point(shape="triangle-up", size=150, filled=True, color="orange").encode(
-        x="Timestep:Q", y="Membrane potential:Q",
+        x="Timestep:Q", y=voltage_axis,
     )
     st.altair_chart(line + threshold + fired)
     st.caption(
-        "A constant input of 0.35 per timestep with β = 0.8. The potential climbs, crosses the red "
-        "threshold (θ = 1.0), fires a spike (orange triangle) and resets to zero."
+        "Fixed-reset teaching example with constant input 0.35, β = 0.8, and θ = 1.0. "
+        "Each orange triangle marks the pre-reset voltage at a spike. The example resets to zero."
+    )
+    st.markdown(
+        "**Timesteps and accuracy.** More timesteps give the neurons longer to integrate and increase "
+        "the work per forward pass. Accuracy depends on the data, training, and neuron settings. "
+        "Models often perform best at the timestep count used during training. Our shipped model was "
+        "trained for four timesteps. With the same weights on 2,048 validation examples, four steps "
+        "scored 81.25% and eight steps scored 78.42%.\n\n"
+        "**Energy in our app.** Silent neurons yield no energy savings from skipped work in our PyTorch "
+        "model. It still updates their membrane voltages and runs dense operations at every timestep. "
+        "Saving energy by skipping inactive events requires specialized hardware and runtimes."
     )
 
 def show_quiz_progress():

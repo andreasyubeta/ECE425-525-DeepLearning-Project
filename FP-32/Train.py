@@ -3,6 +3,8 @@
 # Save the epoch with the lowest validation loss for later Streamlit inference.
 
 import argparse
+import hashlib
+from io import BytesIO
 import math
 from pathlib import Path
 import sys
@@ -17,7 +19,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from data.preprocessing import (
-    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, PAD_ID, VOCAB_SIZE, prepare_data, vocabulary_fingerprint,
+    DEFAULT_VOCABULARY_PATH, MAX_LENGTH, PAD_ID, VOCAB_SIZE, load_checkpoint_vocabulary,
+    prepare_data, vocabulary_fingerprint,
 )
 from model import EMBED_DIM, FF_DIM, NUM_HEADS, FP32SentimentTransformer
 from training_data import SST2Dataset, save_checkpoint
@@ -25,6 +28,8 @@ from training_metrics import EfficiencyLog, model_statistics
 
 
 DEFAULT_CHECKPOINT_PATH = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "fp32.pt"
+DEFAULT_FINE_TUNED_PATH = DEFAULT_CHECKPOINT_PATH.with_name("fp32_finetuned.pt")
+DEFAULT_FINE_TUNING_LOG = PROJECT_ROOT / "logs" / "fp32_finetuning_efficiency.jsonl"
 BATCH_SIZE = 64
 NUM_EPOCHS = 5
 LEARNING_RATE = 3e-4
@@ -53,7 +58,8 @@ def train(
     epochs=NUM_EPOCHS,
     batch_size=BATCH_SIZE,
     learning_rate=LEARNING_RATE,
-    checkpoint_path=DEFAULT_CHECKPOINT_PATH,
+    checkpoint_path=None,
+    init_checkpoint=None,
     seed=42,
     device="auto",
     log_path=None,
@@ -63,21 +69,35 @@ def train(
         raise ValueError("epochs and batch_size must be positive integers.")
     if not math.isfinite(learning_rate) or learning_rate <= 0:
         raise ValueError("learning_rate must be finite and positive.")
+    if init_checkpoint is not None:
+        init_checkpoint = Path(init_checkpoint).resolve()
+        checkpoint_path = Path(checkpoint_path or DEFAULT_FINE_TUNED_PATH).resolve()
+        if checkpoint_path in {init_checkpoint, DEFAULT_CHECKPOINT_PATH.resolve()}:
+            raise ValueError("Fine-tuning requires a checkpoint path separate from its source and the FP32 baseline.")
+        log_path = log_path or DEFAULT_FINE_TUNING_LOG
+    else:
+        checkpoint_path = Path(checkpoint_path or DEFAULT_CHECKPOINT_PATH).resolve()
     if device == "auto":
         device = "cuda" if torch.cuda.is_available() else "cpu"
     device = torch.device(device)
     with EfficiencyLog(
-        "FP32", "training", device=device, log_path=log_path,
-        settings={"epochs": epochs, "batch_size": batch_size, "learning_rate": learning_rate, "seed": seed},
-        protected_paths=(checkpoint_path, DEFAULT_VOCABULARY_PATH),
+        "FP32", "fine_tuning" if init_checkpoint else "training", device=device, log_path=log_path,
+        settings={
+            "epochs": epochs, "batch_size": batch_size, "learning_rate": learning_rate, "seed": seed,
+            "init_checkpoint": str(init_checkpoint) if init_checkpoint else None,
+        },
+        protected_paths=tuple(
+            path for path in (checkpoint_path, init_checkpoint, DEFAULT_CHECKPOINT_PATH, DEFAULT_VOCABULARY_PATH)
+            if path is not None
+        ),
     ) as run:
         return _train(
             epochs=epochs, batch_size=batch_size, learning_rate=learning_rate,
-            checkpoint_path=checkpoint_path, seed=seed, device=device, run=run,
+            checkpoint_path=checkpoint_path, init_checkpoint=init_checkpoint, seed=seed, device=device, run=run,
         )
 
 
-def _train(*, epochs, batch_size, learning_rate, checkpoint_path, seed, device, run):
+def _train(*, epochs, batch_size, learning_rate, checkpoint_path, init_checkpoint, seed, device, run):
     torch.manual_seed(seed)
 
     # Keep the shared split seed at its default (42); --seed controls model
@@ -96,12 +116,29 @@ def _train(*, epochs, batch_size, learning_rate, checkpoint_path, seed, device, 
         )
         training_tokens = int(train_loader.dataset.input_ids.ne(PAD_ID).sum())
     with run.phase("model_setup"):
-        model = FP32SentimentTransformer().to(device)
+        dropout = 0.1
+        source_metadata = {}
+        if init_checkpoint is not None:
+            payload = init_checkpoint.read_bytes()
+            source = torch.load(BytesIO(payload), map_location="cpu", weights_only=True)
+            load_checkpoint_vocabulary(source, DEFAULT_VOCABULARY_PATH)
+            dropout = float(source.get("model_config", {}).get("dropout", dropout))
+            source_metadata = {
+                "source_fp32_checkpoint": (
+                    init_checkpoint.relative_to(PROJECT_ROOT).as_posix()
+                    if init_checkpoint.is_relative_to(PROJECT_ROOT) else str(init_checkpoint)
+                ),
+                "source_fp32_sha256": hashlib.sha256(payload).hexdigest(),
+                "source_fp32_epoch": source.get("epoch"),
+            }
+        model = FP32SentimentTransformer(dropout=dropout)
+        if init_checkpoint is not None:
+            model.load_state_dict(source["model_state_dict"])
+        model.to(device)
         loss_function = nn.CrossEntropyLoss()
         optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
     run.record("model", **model_statistics(model), training_examples=len(train_loader.dataset),
                validation_examples=len(validation_loader.dataset))
-    checkpoint_path = Path(checkpoint_path).resolve()
     best_validation_loss = float("inf")
     best_epoch = 0
     training_seconds = 0.0
@@ -159,6 +196,8 @@ def _train(*, epochs, batch_size, learning_rate, checkpoint_path, seed, device, 
                 training_loss=training_loss,
                 validation_loss=validation_loss,
                 validation_accuracy=accuracy,
+                validation_examples=len(validation_loader.dataset),
+                **source_metadata,
                 model_config={
                     "vocab_size": VOCAB_SIZE,
                     "max_length": MAX_LENGTH,
@@ -167,7 +206,7 @@ def _train(*, epochs, batch_size, learning_rate, checkpoint_path, seed, device, 
                     "ff_dim": FF_DIM,
                     "num_layers": 1,
                     "num_classes": 2,
-                    "dropout": 0.1,
+                    "dropout": dropout,
                 },
                 training_config={
                     "epochs": epochs,
@@ -216,7 +255,8 @@ def main():
     parser.add_argument("--learning-rate", type=float, default=LEARNING_RATE)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
-    parser.add_argument("--checkpoint", type=Path, default=DEFAULT_CHECKPOINT_PATH)
+    parser.add_argument("--checkpoint", type=Path, help="Output checkpoint path.")
+    parser.add_argument("--init-checkpoint", type=Path, help="Start from a saved FP32 checkpoint.")
     parser.add_argument("--log-file", type=Path, help="Replace this efficiency JSONL file for the run.")
     args = parser.parse_args()
     train(
@@ -224,6 +264,7 @@ def main():
         batch_size=args.batch_size,
         learning_rate=args.learning_rate,
         checkpoint_path=args.checkpoint,
+        init_checkpoint=args.init_checkpoint,
         seed=args.seed,
         device=args.device,
         log_path=args.log_file,

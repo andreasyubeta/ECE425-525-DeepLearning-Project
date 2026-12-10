@@ -8,6 +8,7 @@ import unittest
 
 import torch
 
+from quantized_embeddings import PackedBinaryEmbedding, PackedInt8Embedding
 from streamlit_app.inference import CHECKPOINT_DIRECTORY, load_model, model_module, run_inference
 
 
@@ -17,6 +18,9 @@ class CheckpointLoadingTests(unittest.TestCase):
         int8 = load_model("INT8")
         bnn = load_model("BNN")
         self.assertIsInstance(fp32.model, model_module("FP32").FP32SentimentTransformer)
+        self.assertIs(fp32, load_model("FP32", checkpoint_path=CHECKPOINT_DIRECTORY / "fp32_finetuned.pt"))
+        self.assertEqual(fp32.metadata["training_config"]["epochs"], 3)
+        self.assertEqual(fp32.metadata["source_fp32_epoch"], 5)
         self.assertIsInstance(int8.model, model_module("INT8").INT8SentimentTransformer)
         self.assertIsInstance(bnn.model, model_module("BNN").BNNSentimentTransformer)
         self.assertFalse(bnn.model.training)
@@ -24,6 +28,10 @@ class CheckpointLoadingTests(unittest.TestCase):
         self.assertFalse(fp32.model.training)
         self.assertFalse(int8.model.training)
         self.assertEqual(fp32.vocabulary.token_to_id, int8.vocabulary.token_to_id)
+        self.assertIsInstance(int8.model.token_embedding, PackedInt8Embedding)
+        self.assertIsInstance(bnn.model.token_embedding, PackedBinaryEmbedding)
+        self.assertEqual(int8.evaluation["token_embedding_bytes"], 408_000)
+        self.assertEqual(bnn.evaluation["token_embedding_bytes"], 48_000)
         self.assertIs(load_model("FP32"), fp32)
         for name in ("q_proj", "k_proj", "v_proj", "out_proj", "linear1", "linear2", "classifier"):
             self.assertEqual(getattr(int8.model, name).weight().dtype, torch.qint8)

@@ -1,8 +1,25 @@
 {
-  "validation_loss": null,
-  "validation_accuracy": null,
-  "test_loss": null,
-  "test_accuracy": null,
+  "validation_loss": 0.3819218668304024,
+  "validation_accuracy": 0.823162583518931,
+  "test_loss": 0.44156093225566617,
+  "test_accuracy": 0.7924311926605505,
+  "epoch": 3,
+  "train_loss": 0.37235349779784804,
+  "initial_validation_loss": 0.407584615982101,
+  "initial_validation_accuracy": 0.8100965107646622,
+  "training_config": {
+    "epochs": 3,
+    "batch_size": 64,
+    "learning_rate": 0.0001,
+    "seed": 42,
+    "split_seed": 42,
+    "val_fraction": 0.1,
+    "train_examples": 60614,
+    "device": "cpu",
+    "wall_seconds": 32.07211758301128
+  },
+  "validation_examples": 6735,
+  "test_examples": 872,
   "model_config": {
     "vocab_size": 6000,
     "max_length": 32,
@@ -26,7 +43,6 @@
       "classifier"
     ],
     "floating_operations": [
-      "token_embedding",
       "position_embedding",
       "attention_score_matmul",
       "softmax",
@@ -35,15 +51,27 @@
       "mean_pooling"
     ]
   },
+  "token_embedding_config": {
+    "format": "int8_symmetric_per_row",
+    "weight_bits": 8,
+    "scale_dtype": "float32",
+    "storage_bytes": 408000,
+    "fine_tuning_method": "straight_through"
+  },
+  "parameter_count": 419650,
+  "estimated_deployment_bytes": 451912,
+  "estimated_deployment_size_ratio_vs_fp32": 0.26921958775169785,
   "class_labels": [
     "negative",
     "positive"
   ],
   "vocabulary_path": "data/vocabulary.json",
   "vocabulary_sha256": "029e5391fd598c7a61d0b7e8fbe381254159be75a037ce645f5d9f18cd8e6c33",
+  "source_fp32_checkpoint": "streamlit_app/checkpoints/fp32.pt",
+  "source_fp32_sha256": "448e1ba6bb61d8c4a544494d16be4fe559a7599d68c33e79b62df5951a36b070",
   "source_fp32_epoch": 5,
   "source_fp32_validation_accuracy": 0.8103934669636229,
   "source_fp32_state_bytes": 1683699,
-  "int8_state_bytes": 1591229,
-  "state_size_ratio_vs_fp32": 0.9450792570405993
+  "int8_state_bytes": 463546,
+  "state_size_ratio_vs_fp32": 0.2753140555408063
 }

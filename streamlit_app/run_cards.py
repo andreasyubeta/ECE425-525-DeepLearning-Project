@@ -4,6 +4,8 @@ from html import escape
 
 import streamlit as st
 
+from streamlit_app.metrics import format_memory
+
 DIGITS = "0123456789"
 SCRAMBLE_MAPS = tuple(str.maketrans(DIGITS, DIGITS[shift:] + DIGITS[:shift]) for shift in (7, 3, 8, 4))
 
@@ -34,7 +36,8 @@ def run_metrics(result):
         ("CPU forward time", f"{result['latency_ms']:.2f} ms"),
         ("Forward bit operations (est.)", f"{metrics['forward_bit_operations']:,}"),
         ("Input tokens", f"{metrics['tokens']:,}"),
-        ("Parameter memory (est.)", f"{metrics['deployment_bytes'] / 1024**2:.2f} MiB"),
+        ("Parameter memory (est.)", format_memory(metrics["deployment_bytes"])),
+        ("Token embedding memory", format_memory(metrics["token_embedding_bytes"])),
     ]
     if metrics["timesteps"] is not None:
         values.extend([

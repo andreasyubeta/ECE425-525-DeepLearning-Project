@@ -10,7 +10,7 @@ from torch.utils.data import DataLoader
 
 from data.preprocessing import load_sst2
 from SNN.Train import make_loader
-from streamlit_app.inference import CHECKPOINT_DIRECTORY, SUPPORTED_MODELS, load_model
+from streamlit_app.inference import CHECKPOINT_DIRECTORY, SUPPORTED_MODELS, default_checkpoint_path, load_model
 from streamlit_app.metrics import VALIDATION_REPORT
 from training_data import SST2Dataset
 
@@ -19,7 +19,7 @@ def evaluate_checkpoints():
     validation = load_sst2(val_fraction=0.1, seed=42)["validation"]
     report = {"validation_examples": len(validation), "checkpoints": {}}
     for name in SUPPORTED_MODELS:
-        path = CHECKPOINT_DIRECTORY / f"{name.lower()}.pt"
+        path = default_checkpoint_path(name)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         loaded = load_model(name, checkpoint_path=path)
         if name == "SNN":

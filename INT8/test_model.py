@@ -27,6 +27,7 @@ from model import (  # noqa: E402
     INT8SentimentTransformer,
     quantize_dynamic_int8,
 )
+from quantized_embeddings import Int8TrainingEmbedding, PackedInt8Embedding, token_embedding_storage_bytes
 
 
 class INT8ModelTests(unittest.TestCase):
@@ -83,6 +84,19 @@ class INT8ModelTests(unittest.TestCase):
         padded = torch.tensor([[2, 3, 4] + [0] * 29], dtype=torch.long)
         with torch.no_grad():
             torch.testing.assert_close(self.int8(short), self.int8(padded), rtol=1e-5, atol=1e-5)
+
+    def test_trainable_int8_lookup_matches_packed_rows_and_backpropagates(self):
+        embedding = Int8TrainingEmbedding.from_pretrained(
+            torch.tensor([[2.0, -3.0], [0.0, 0.0], [0.3, -0.7]]), freeze=False, padding_idx=0,
+        )
+        ids = torch.tensor([0, 1, 2])
+        packed = PackedInt8Embedding.from_weight(embedding.weight)
+        torch.testing.assert_close(packed(ids), embedding(ids), rtol=0, atol=0)
+        torch.testing.assert_close(packed(ids)[:2], torch.zeros(2, 2))
+        self.assertEqual(packed.packed_weight.dtype, torch.int8)
+        self.assertEqual(token_embedding_storage_bytes(packed), 3 * (2 + 4))
+        embedding(ids).sum().backward()
+        torch.testing.assert_close(embedding.weight.grad, torch.tensor([[0., 0.], [1., 1.], [1., 1.]]))
 
 
 if __name__ == "__main__":

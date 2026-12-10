@@ -13,14 +13,31 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from BNN.model import (
-    BINARY_LAYER_NAMES, QKV_LAYER_NAMES, BinaryLinear, BNNSentimentTransformer,
+    BINARY_LAYER_NAMES, QKV_LAYER_NAMES, BinaryLinear, BinaryTrainingEmbedding, BNNSentimentTransformer,
     build_bnn_from_fp32_checkpoint, load_bnn_checkpoint,
 )
+from quantized_embeddings import PackedBinaryEmbedding, token_embedding_storage_bytes
 
 FP32_CHECKPOINT = PROJECT_ROOT / "streamlit_app" / "checkpoints" / "fp32.pt"
 
 
 class BinaryLayerTests(unittest.TestCase):
+    def test_binary_lookup_packs_signs_preserves_padding_and_backpropagates(self):
+        row = torch.tensor([-0.2, 0.3, 0.0, -0.4, 0.2, -0.1, -0.5, 0.7])
+        embedding = BinaryTrainingEmbedding.from_pretrained(
+            torch.stack((row, row)), freeze=False, padding_idx=0,
+        )
+        ids = torch.tensor([[0, 1]])
+        packed = PackedBinaryEmbedding.from_weight(embedding.weight)
+        self.assertEqual(packed.packed_weight.tolist(), [[150], [150]])
+        self.assertEqual(token_embedding_storage_bytes(packed), 2)
+        torch.testing.assert_close(
+            packed(ids), torch.tensor([[[0.] * 8, [-1., 1., 1., -1., 1., -1., -1., 1.]]]),
+        )
+        torch.testing.assert_close(packed(ids), embedding(ids), rtol=0, atol=0)
+        embedding(ids).sum().backward()
+        torch.testing.assert_close(embedding.weight.grad, torch.tensor([[0.] * 8, [1.] * 8]))
+
     def test_binary_linear_uses_only_plus_or_minus_one_and_backpropagates(self):
         layer = BinaryLinear(3, 2)
         with torch.no_grad():

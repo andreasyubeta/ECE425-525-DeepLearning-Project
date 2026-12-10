@@ -8,8 +8,10 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from data.preprocessing import MAX_LENGTH
 from streamlit_app import inference
 from streamlit_app.metrics import checkpoint_validation
+from streamlit_app.model_cards import MODEL_CARDS, model_card_markup, parameter_specs
 
 OVERVIEW_PATH = Path(__file__).resolve().parents[1] / "assets" / "sst2_overview.json"
 LABELS = ("negative", "positive")
@@ -26,25 +28,6 @@ PIPELINE_STEPS = [
     ("Classifier", "All the word vectors are averaged into one sentence vector, which is scored "
                    "as positive or negative and turned into probabilities."),
 ]
-
-VARIANTS = (
-    (
-        "FP32", "The baseline sentiment transformer with full-precision weights.",
-        (("Linear weight precision", "32-bit floating point"), ("Trainable parameters", "419,650")),
-    ),
-    (
-        "INT8", "The FP32 transformer with linear weights rounded to integers after training.",
-        (("Linear weight precision", "8-bit integer"), ("Quantization method", "Post-training dynamic")),
-    ),
-    (
-        "BNN", "Fine-tunes FP32 with −1 or +1 linear weights and keeps activations in FP32.",
-        (("Linear weight precision", "1 bit per binary weight"), ("Binary linear layers", "7")),
-    ),
-    (
-        "SNN", "Neurons accumulate input and communicate through on/off spikes over time.",
-        (("Spike encoding", "1 bit per spike"), ("Trained timesteps", "4")),
-    ),
-)
 
 
 @st.cache_data
@@ -144,42 +127,70 @@ def show_purpose():
         )
 
 
+def conventional_card_metrics(name):
+    try:
+        return inference.load_model(name).metrics_for(name, MAX_LENGTH)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError):
+        return None
+
+
 def show_variants():
     st.subheader("What you can explore")
     st.write(
-        "FP32 and INT8 share the same trained transformer. "
-        "Compare them to see what changes when its linear weights use fewer bits."
+        "All four models use the same token IDs. Compare how storing token embeddings and "
+        "linear weights at different precisions affects model size and predictions."
     )
 
     cards = []
-    for name, description, model_specs in VARIANTS:
-        checkpoint = inference.CHECKPOINT_DIRECTORY / f"{name.lower()}.pt"
-        accuracy = checkpoint_validation(checkpoint, {})["validation_accuracy"]
-        accuracy_display = f"{accuracy:.2%}" if accuracy is not None else "Unavailable"
-        stats = (("Validation accuracy", accuracy_display), *model_specs)
-        stats_html = "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in stats)
-        cards.append(
-            f"""
-            <article class="explorer-model-card">
-                <h4>{name}</h4>
-                <p>{description}</p>
-                <dl>{stats_html}</dl>
-            </article>
-            """
-        )
+    for name in MODEL_CARDS:
+        if name == "SNN":
+            checkpoint = inference.default_checkpoint_path(name)
+            accuracy = checkpoint_validation(checkpoint, {})["validation_accuracy"]
+            cards.append(model_card_markup(name, accuracy))
+        else:
+            metrics = conventional_card_metrics(name)
+            accuracy = metrics["validation_accuracy"] if metrics is not None else None
+            cards.append(model_card_markup(name, accuracy, parameter_specs(metrics)))
     st.html(f'<div class="explorer-model-grid">{"".join(cards)}</div>')
-    st.caption("Validation accuracy uses the shared SST-2 holdout and each checkpoint’s trained settings.")
+    with st.expander("How model card metrics are calculated"):
+        st.markdown(
+            "- **Validation accuracy** is correct predictions divided by 6,735 examples in the shared "
+            "SST-2 holdout, using each checkpoint’s trained settings. The app reads the count from "
+            "`validation_metrics.json` after matching the checkpoint’s SHA-256 hash. When no matching "
+            "report entry exists, the app uses any validation accuracy saved in the checkpoint.\n"
+            "- **Weight precision** describes inference weights. FP32 uses 32-bit floating-point weights. "
+            "INT8 stores token and linear weights at eight bits. BNN uses one sign bit per value in the "
+            "token embedding table and the binary linear weight matrices. Position embeddings and normalization "
+            "weights use FP32 in all three.\n"
+            "- **Total parameter memory (est.)** adds the bytes for stored weights, biases, and the INT8 "
+            "token row scales. The BNN estimate counts one bit per binary linear weight, and its PyTorch "
+            "checkpoint stores those linear tensors in FP32. The estimate covers parameter storage. "
+            "Activation buffers, the tokenizer, and file overhead are separate.\n"
+            "- **Parameter count** counts individual learned values, including the token and position "
+            "embeddings, linear and normalization weights, and biases. Each conventional model has "
+            "384,000 token values, 2,048 positional values, 32,896 linear weights, and 706 bias and "
+            "normalization values, for a total of 419,650 parameters.\n"
+            f"- **Bit operations per forward pass (est.)** uses a full {MAX_LENGTH}-token input. For each "
+            "linear or attention matrix product, the estimate multiplies the number of multiply-accumulates "
+            "(MACs) by the cost per MAC. That cost is the product of the two operand bit widths plus the "
+            "accumulator bit width. Attention score and value products use FP32 in all three. FP32 "
+            "linear layers cost 1,056 bit operations per MAC, INT8 layers cost 96, and BNN binary "
+            "linear layers cost 64. The projections, feed-forward layers, and classifier total "
+            "1,048,704 MACs, and the two attention products total 131,072 MACs. For INT8, "
+            "that gives `1,048,704 × 96 + 131,072 × 1,056 = 239,087,616` bit operations.\n"
+            "- **SNN spike encoding and trained timesteps** describe the shipped spiking model. The "
+            "1-bit value represents whether a spike occurs at a given timestep. The neuron configuration "
+            "in the checkpoint sets the four trained timesteps."
+        )
 
 
 def show_getting_started():
     st.subheader("Before you start")
     st.markdown(
-        "- **Use the same sentence for every variant.** This keeps the input fixed when comparing "
-        "models with different architectures or precision.\n"
-        "- **Keep it short.** The model reads at most 32 tokens. Anything longer is cut off.\n"
-        "- **Expect mistakes.** This is a deliberately small model (about 80% accuracy). Where it fails "
-        "is part of what you'll investigate.\n"
-        "- **Follow the levels in order.** Each one builds on the last, from learning the ideas "
+        ":red[1.] **Keep it short.** The model reads at most 32 tokens. Anything longer is cut off.\n\n"
+        ":red[2.] **Expect mistakes.** This is a deliberately small model (about 80% accuracy). Where it fails "
+        "is part of what you'll investigate.\n\n"
+        ":red[3.] **Follow the levels in order.** Each one builds on the last, from learning the ideas "
         "to building and judging your own variant."
     )
     st.markdown(
@@ -187,7 +198,7 @@ def show_getting_started():
         "|---|---|---|\n"
         "| Beginner | Remember, Understand | Learn the core ideas: attention, quantization, binarization, spiking |\n"
         "| Intermediate | Apply, Analyze | Run sentences through the variants and compare what happens inside |\n"
-        "| Advanced | Evaluate, Create | Design your own variant, test it and justify your choices |"
+        "| Advanced | Evaluate, Create | Choose a model that fits a deployment budget |"
     )
 
 

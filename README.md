@@ -26,8 +26,8 @@ ECE425-525-DeepLearning-Project/
 │   ├── requirements.txt
 │   └── README.md
 ├── INT8/
-│   ├── model.py                 # Explicit attention and dynamic INT8 quantization
-│   ├── Train.py                 # FP32 conversion, evaluation, and export
+│   ├── model.py                 # Explicit attention, INT8 linears and token lookup
+│   ├── Train.py                 # Fine-tune with 8-bit token rows and export
 │   ├── test_model.py
 │   ├── test_train.py
 │   ├── requirements.txt         # Planned
@@ -42,7 +42,7 @@ ECE425-525-DeepLearning-Project/
 │   ├── requirements.txt
 │   └── README.md
 ├── BNN/
-│   ├── model.py                 # Binary weights in all seven linear layers
+│   ├── model.py                 # Binary token lookup and seven binary linear layers
 │   ├── Train.py                 # Fine-tune with a straight-through estimator
 │   ├── test_model.py
 │   ├── README.md
@@ -55,6 +55,7 @@ ECE425-525-DeepLearning-Project/
 │   ├── test_preprocessing.py
 │   ├── test_vocabulary_compatibility.py
 │   └── README.md
+├── quantized_embeddings.py      # Trainable INT8 lookup and packed token tables
 └── streamlit_app/
     ├── app.py
     ├── sections/                # Scrollable learning path and model explorer
@@ -67,7 +68,8 @@ ECE425-525-DeepLearning-Project/
     ├── requirements.txt
     ├── README.md
     └── checkpoints/
-        ├── fp32.pt              # Trained FP32 weights and metadata
+        ├── fp32.pt              # Original FP32 source checkpoint for fine-tuning
+        ├── fp32_finetuned.pt    # FP32 checkpoint used by Streamlit
         ├── int8.pt              # Quantized INT8 weights and metadata
         ├── int8_metrics.json    # Exported evaluation and model-size metrics
         ├── snn.pt               # Trained SNN weights and metadata
@@ -99,13 +101,25 @@ subsets of the training and internal validation splits.
 
 | Model | How the checkpoint was produced | Epochs and elapsed time | Checkpoint |
 | --- | --- | --- | --- |
-| [FP32](FP-32/README.md#training-of-the-shipped-checkpoint) | Trained from scratch on all 60,614 training examples with AdamW and supervised cross-entropy. | 5 training epochs. Saved epoch 5. Elapsed time unavailable. | `fp32.pt` |
-| [INT8](INT8/README.md#quantization-approach) | Converted the epoch-5 FP32 checkpoint using post-training dynamic quantization of all seven linear layers. | 0 additional training epochs. Conversion time unavailable. | `int8.pt` |
+| [FP32](FP-32/README.md#three-epoch-fine-tuning-comparison) | Fine-tuned the original FP32 checkpoint on all 60,614 training examples with AdamW and supervised cross-entropy. | 3 additional epochs. Saved fine-tuning epoch 3. | `fp32_finetuned.pt` |
+| [INT8](INT8/README.md#measured-results) | Started from FP32 epoch 5 and fine-tuned with 8-bit token rows. Each export packs the token table and applies dynamic INT8 to all seven linear layers. | 3 fine-tuning epochs, about 32 seconds on an Apple arm64 CPU. Saved epoch 3. | `int8.pt` |
 | [SNN](SNN/README.md#measured-cpu-results) | Trained from scratch on 12,000 training examples with AdamW and surrogate-gradient backpropagation through time. | 6 training epochs, about 194 seconds end to end on an Apple arm64 CPU. Saved epoch 3. | `snn.pt` |
-| [BNN](BNN/README.md#measured-results) | Initialized from the epoch-5 FP32 checkpoint and fine-tuned on all 60,614 training examples with AdamW and a clipped straight-through estimator for all seven binary-weight layers. | 12 fine-tuning epochs, approximately 103 seconds end to end on an Apple arm64 CPU. Saved epoch 12. | `bnn.pt` |
+| [BNN](BNN/README.md#measured-results) | Started from FP32 epoch 5 and fine-tuned with binary token rows and all seven binary linear layers using a clipped straight-through estimator. | 12 fine-tuning epochs, about 104 seconds on an Apple arm64 CPU. Saved epoch 12. | `bnn.pt` |
 
 Checkpoints are under `streamlit_app/checkpoints/`. See the model guides for
-optimizer settings, validation selection, and timing details.
+optimizer settings, validation selection, and timing details. The original
+`fp32.pt` remains the source checkpoint for INT8 and BNN training.
+
+### Quantized token tables
+
+| Model | Token table | Estimated total parameter storage | Validation accuracy | Held-out test accuracy |
+| --- | ---: | ---: | ---: | ---: |
+| INT8 | 398.4 KiB, including FP32 row scales | 441.3 KiB | 82.32% | 79.24% |
+| BNN | 46.9 KiB, packed signs | 61.6 KiB | 84.59% | 80.39% |
+
+The FP32 token table uses 1,500 KiB. The BNN total assumes one bit per linear
+weight. The shipped PyTorch checkpoint stores the binary token table packed
+and uses FP32 tensors for the linear layers. [Storage and forward estimates](streamlit_app/README.md#validation-and-deployment-estimates)
 
 ### Shared data and preprocessing
 
@@ -164,8 +178,8 @@ FP32, INT8, SNN, and BNN. For each supported model, the app:
 
 Each checkpoint requires its matching architecture and preprocessing. FP32's
 checkpoint contains `model_state_dict`, the selected epoch's metrics, model and
-training settings, class labels, and vocabulary identification. INT8 loading
-restores its quantization configuration. SNN loading restores neuron settings
+training settings, class labels, and vocabulary identification. INT8 and BNN
+loaders restore their packed token tables. SNN loading restores neuron settings
 and simulation length, with membrane state initialized for each forward pass.
 
 ## Running the implemented components
@@ -183,8 +197,10 @@ python -m data.preprocessing
 # Train FP32 and save the best checkpoint. This also prepares the data.
 python FP-32/Train.py
 
-# Optional: regenerate INT8 from FP32 without downloading evaluation data.
-python INT8/Train.py --skip-evaluation
+# Fine-tune and export the INT8 and BNN variants from FP32.
+python INT8/Train.py
+python -m BNN.Train
+python -m streamlit_app.evaluate_checkpoints
 
 # Train the spiking model on SST-2.
 python -m SNN.Train
@@ -244,16 +260,16 @@ Implement token embeddings, positional embeddings, multi-head attention, normali
 
 8-Bit Quantized 
 
-8-bit integer quantized version of the base 32-bit model.  
-
-This will focus on the quantization of the linear layers while leaving floating point operations unchanged 
+The INT8 variant fine-tunes with 8-bit token embeddings and exports all seven
+linear layers with dynamic INT8 quantization. Position embeddings and
+attention arithmetic use FP32. [INT8 training and results](INT8/README.md)
 
 BNN Transformer
 
-The BNN uses binary weights for Q, K, V, the attention output projection, both
-feed-forward layers, and the classifier. It fine-tunes from the FP32 checkpoint
-with a clipped straight-through estimator, while activations and biases remain
-FP32. [BNN training and results](BNN/README.md)
+The BNN uses binary weights for the token lookup, Q, K, V, the attention output
+projection, both feed-forward layers, and the classifier. It fine-tunes from
+the FP32 checkpoint with a clipped straight-through estimator. Activations
+and biases use FP32. [BNN training and results](BNN/README.md)
 
 SNN Transformer  
 
