@@ -8,25 +8,11 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+from streamlit_app import inference
+from streamlit_app.metrics import checkpoint_validation
+
 OVERVIEW_PATH = Path(__file__).resolve().parents[1] / "assets" / "sst2_overview.json"
 LABELS = ("negative", "positive")
-
-PIPELINE = """
-digraph {
-    rankdir=LR
-    node [shape=box, style="rounded,filled", fillcolor="#1e3a5f", color="#1e3a5f",
-          fontcolor="white", fontname="Helvetica"]
-    edge [color="#888888"]
-    sentence [label="'a wonderful movie'"]
-    tokens [label="1. Tokens"]
-    embeddings [label="2. Embeddings"]
-    attention [label="3. Attention"]
-    ffn [label="4. Feed-forward"]
-    classifier [label="5. Classifier"]
-    prediction [label="Positive (97.5%)"]
-    sentence -> tokens -> embeddings -> attention -> ffn -> classifier -> prediction
-}
-"""
 
 PIPELINE_STEPS = [
     ("Tokens", "The sentence is lowercased and split into words. Each word is swapped for an ID "
@@ -41,24 +27,24 @@ PIPELINE_STEPS = [
                    "as positive or negative and turned into probabilities."),
 ]
 
-VARIANTS = pd.DataFrame([
-    {"Variant": "FP32", "What it is": "Precision format (baseline)",
-     "How it works": "The trained transformer with every number stored as a 32-bit decimal. "
-                     "Everything else is compared against it.",
-     "Status": "Ready"},
-    {"Variant": "INT8", "What it is": "Precision format (quantized)",
-     "How it works": "The same trained weights, with the linear layers rounded to 8-bit "
-                     "integers after training. No retraining.",
-     "Status": "Ready"},
-    {"Variant": "BNN", "What it is": "Binarized variant",
-     "How it works": "Fine-tunes the trained FP32 model with +1 or -1 weights in all seven "
-                     "linear layers and FP32 activations.",
-     "Status": "Ready"},
-    {"Variant": "SNN", "What it is": "Spiking variant",
-     "How it works": "Neurons pass information as on/off spikes over several timesteps, "
-                     "like neurons in the brain.",
-     "Status": "Ready"},
-])
+VARIANTS = (
+    (
+        "FP32", "The baseline sentiment transformer with full-precision weights.",
+        (("Linear weight precision", "32-bit floating point"), ("Trainable parameters", "419,650")),
+    ),
+    (
+        "INT8", "The FP32 transformer with linear weights rounded to integers after training.",
+        (("Linear weight precision", "8-bit integer"), ("Quantization method", "Post-training dynamic")),
+    ),
+    (
+        "BNN", "Fine-tunes FP32 with −1 or +1 linear weights and keeps activations in FP32.",
+        (("Linear weight precision", "1 bit per binary weight"), ("Binary linear layers", "7")),
+    ),
+    (
+        "SNN", "Neurons accumulate input and communicate through on/off spikes over time.",
+        (("Spike encoding", "1 bit per spike"), ("Trained timesteps", "4")),
+    ),
+)
 
 
 @st.cache_data
@@ -69,7 +55,16 @@ def load_overview():
 
 def show_pipeline():
     """A 30-second overview of how a sentence becomes a prediction."""
-    st.graphviz_chart(PIPELINE)
+    with st.container(key="pipeline-flow"):
+        cards = [
+            "**Sentence**\n\n“a wonderful movie”",
+            *(f"**{name}**" for name, _ in PIPELINE_STEPS),
+            "**Prediction**\n\nPositive (97.5%)",
+        ]
+        for index, content in enumerate(cards):
+            with st.container(border=True, key=f"pipeline-card-{index}"):
+                st.markdown(content)
+
     for number, (name, explanation) in enumerate(PIPELINE_STEPS, start=1):
         st.markdown(f"**{number}. {name}:** {explanation}")
     st.caption("The Beginner section explains each step in depth.")
@@ -123,14 +118,7 @@ def show_dataset():
         st.caption("The dashed line is the 32-token limit. The model reads at most 32 tokens, so longer reviews get cut off.")
 
 
-def render():
-    st.title("Efficient Transformers Explorer", anchor="introduction")
-    st.write(
-        "Transformers power modern language AI, but they are expensive to run. This page "
-        "explores what happens to one when you make it smaller and cheaper: storing its "
-        "numbers with fewer bits, forcing weights to +1 or -1, or letting neurons communicate in spikes."
-    )
-
+def show_purpose():
     st.subheader("What this is about")
     st.markdown(
         "A neural network is a large collection of stored numbers (**weights**) and the arithmetic done with them. "
@@ -155,20 +143,35 @@ def render():
             "- Students and researchers learning how models trade accuracy for efficiency"
         )
 
-    st.subheader("How the model works in 30 seconds")
-    show_pipeline()
 
-    st.subheader("The task: movie-review sentiment")
-    show_dataset()
-
+def show_variants():
     st.subheader("What you can explore")
-    st.info(
-        "**FP32 and INT8 are not two different models.** They are the same trained transformer "
-        "with its numbers stored at different precision. Comparing them shows exactly what "
-        "precision alone changes."
+    st.write(
+        "FP32 and INT8 share the same trained transformer. "
+        "Compare them to see what changes when its linear weights use fewer bits."
     )
-    st.dataframe(VARIANTS, hide_index=True)
 
+    cards = []
+    for name, description, model_specs in VARIANTS:
+        checkpoint = inference.CHECKPOINT_DIRECTORY / f"{name.lower()}.pt"
+        accuracy = checkpoint_validation(checkpoint, {})["validation_accuracy"]
+        accuracy_display = f"{accuracy:.2%}" if accuracy is not None else "Unavailable"
+        stats = (("Validation accuracy", accuracy_display), *model_specs)
+        stats_html = "".join(f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in stats)
+        cards.append(
+            f"""
+            <article class="explorer-model-card">
+                <h4>{name}</h4>
+                <p>{description}</p>
+                <dl>{stats_html}</dl>
+            </article>
+            """
+        )
+    st.html(f'<div class="explorer-model-grid">{"".join(cards)}</div>')
+    st.caption("Validation accuracy uses the shared SST-2 holdout and each checkpoint’s trained settings.")
+
+
+def show_getting_started():
     st.subheader("Before you start")
     st.markdown(
         "- **Use the same sentence for every variant.** This keeps the input fixed when comparing "
@@ -186,3 +189,29 @@ def render():
         "| Intermediate | Apply, Analyze | Run sentences through the variants and compare what happens inside |\n"
         "| Advanced | Evaluate, Create | Design your own variant, test it and justify your choices |"
     )
+
+
+def render():
+    st.html(
+        """
+        <section id="introduction" class="explorer-intro" aria-labelledby="intro-heading">
+            <h2 id="intro-heading">Transformers power modern language AI, but they are expensive to run.</h2>
+            <h3><a href="#introduction">This page explores what happens to one
+                when you make it smaller and cheaper: storing its numbers with fewer bits, forcing
+                weights to +1 or -1, or letting neurons communicate in spikes.</a></h3>
+        </section>
+        """
+    )
+
+    with st.container(border=True, key="lesson-card-purpose"):
+        show_purpose()
+    with st.container(border=True, key="lesson-card-pipeline"):
+        st.subheader("How the model works in 30 seconds")
+        show_pipeline()
+    with st.container(border=True, key="lesson-card-dataset"):
+        st.subheader("The task: movie-review sentiment")
+        show_dataset()
+    with st.container(border=True, key="lesson-card-variants"):
+        show_variants()
+    with st.container(border=True, key="lesson-card-getting-started"):
+        show_getting_started()

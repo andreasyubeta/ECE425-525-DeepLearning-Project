@@ -2,7 +2,6 @@
 
 import streamlit as st
 
-def render():
-    st.header("Binary NN, Spiking NN, and FP32/Int8 Explorer", anchor = "advanced")
 
-    
+def render():
+    st.header("Evaluate and Create", anchor="advanced")

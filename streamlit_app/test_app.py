@@ -16,6 +16,31 @@ def run_variants(app):
 
 
 class StreamlitAppTests(unittest.TestCase):
+    def test_quiz_progress_uses_the_latest_submission_for_each_model(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+
+        def progress():
+            return [bar.proto.value for bar in app.get("progress")]
+
+        self.assertEqual(progress(), [0, 0, 0, 0])
+
+        app.radio(key="quiz_INT8_0").set_value("256")
+        app.radio(key="quiz_INT8_1").set_value("Two different datasets")
+        app.button(key="FormSubmitter:quiz_INT8-Check Answers").click().run()
+        self.assertEqual(progress(), [0, 50, 0, 0])
+
+        app.radio(key="quiz_BNN_0").set_value("-1 or +1")
+        app.button(key="FormSubmitter:quiz_BNN-Check Answers").click().run()
+        self.assertEqual(progress(), [0, 50, 100, 0])
+
+        app.radio(key="quiz_INT8_1").set_value("The same trained model with different precisions").run()
+        self.assertEqual(progress(), [0, 50, 100, 0])
+
+        app.radio(key="quiz_INT8_1").set_value("The same trained model with different precisions")
+        app.button(key="FormSubmitter:quiz_INT8-Check Answers").click().run()
+        self.assertEqual(progress(), [0, 100, 100, 0])
+        self.assertFalse(app.exception)
+
     def test_shared_sentence_shows_all_checkpoints_and_probability_tables(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
         sentence = "A wonderful movie!"

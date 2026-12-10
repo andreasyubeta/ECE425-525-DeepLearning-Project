@@ -11,7 +11,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from streamlit_app.charts import draw_heatmap
+from streamlit_app.charts import OUTPUT_HIGH, draw_heatmap, output_scale, show_probability_table
 from streamlit_app import inference
 from streamlit_app.inference import LoadedModel, load_model, run_snn_inference
 
@@ -59,7 +59,7 @@ def snn_controls() -> SNNSelection | None:
         st.session_state.setdefault(key, getattr(trained, name))
 
     st.caption(f"Trained checkpoint loaded · Epoch {loaded.metadata['epoch']}")
-    st.button("Restore trained settings", on_click=reset, key="snn_reset")
+    st.button("Restore trained settings", type="primary", on_click=reset, key="snn_reset")
     timesteps = st.slider("Timesteps", 1, MAX_TIMESTEPS, key=keys["timesteps"])
     threshold = st.slider(
         "Firing threshold", min(0.1, trained.threshold), max(3.0, trained.threshold),
@@ -109,10 +109,7 @@ def show_snn_result(result: dict) -> None:
     prediction.metric("SNN prediction", result["class_labels"][result["prediction"]].capitalize())
     confidence.metric("Confidence", f"{result['confidence']:.1%}")
     latency.metric("Instrumented CPU forward", f"{result['latency_ms']:.1f} ms")
-    st.dataframe(pd.DataFrame({
-        "Class": [label.capitalize() for label in result["class_labels"]],
-        "Probability": [f"{float(value):.1%}" for value in result["probabilities"]],
-    }), hide_index=True)
+    show_probability_table(result)
 
     view = st.radio(
         "SNN visualization",
@@ -160,6 +157,17 @@ def show_raster(result):
     )
 
 
+def output_traces(chart, *, y, series, value, tooltip, domain=None):
+    chart = chart.encode(
+        x=alt.X("Timestep:Q", axis=alt.Axis(tickMinStep=1)), y=y, tooltip=tooltip,
+    )
+    lines = chart.mark_line(color="#74808d").encode(strokeDash=f"{series}:N")
+    points = chart.mark_point(filled=True, opacity=1, stroke="#526170", strokeWidth=0.75).encode(
+        color=alt.Color(f"{value}:Q", scale=output_scale(domain=domain)),
+    )
+    return lines + points
+
+
 def show_membrane(result):
     stage, token = select_neural_data(result, "membrane")
     width = result["spikes"][stage].shape[-1]
@@ -174,15 +182,20 @@ def show_membrane(result):
     x = alt.X("Timestep:Q", axis=alt.Axis(tickMinStep=1))
     chart = alt.Chart(data)
     potential = chart.transform_fold(["Post-reset", "Before reset"], as_=["Trace", "Potential"])
-    lines = potential.mark_line(point=True).encode(x=x, y="Potential:Q", color="Trace:N", tooltip=["Timestep:Q", "Trace:N", "Potential:Q"])
-    firing = chart.transform_filter(alt.datum.Spike == 1).mark_point(shape="diamond", size=115, filled=True).encode(
+    traces = output_traces(
+        potential, y=alt.Y("Potential:Q", title="Membrane potential"), series="Trace", value="Potential",
+        tooltip=["Timestep:Q", "Trace:N", "Potential:Q"],
+    )
+    firing = chart.transform_filter(alt.datum.Spike == 1).mark_point(
+        shape="diamond", size=115, filled=True, color=OUTPUT_HIGH,
+    ).encode(
         x=x, y=alt.Y("Before reset:Q", title="Membrane potential"), tooltip=["Timestep", "Before reset", "Post-reset"],
     )
     reference = alt.Chart(pd.DataFrame({"Threshold": [threshold]})).mark_rule(
         strokeDash=[5, 4], color="#9e5260",
     ).encode(y="Threshold:Q", tooltip=["Threshold"])
-    st.altair_chart(lines + reference + firing)
-    st.caption(f"Dashed line is the firing threshold ({threshold:g}). Diamonds mark spikes and their immediate resets.")
+    st.altair_chart(traces + reference + firing)
+    st.caption(f"The horizontal guide marks the firing threshold ({threshold:g}). Diamonds mark spikes and their immediate resets.")
 
 
 def show_attention(result):
@@ -227,19 +240,20 @@ def show_activity(result):
     for name, stats in activity.items():
         rate = stats["spikes"] / stats["opportunities"]
         rows.append((name, stats["spikes"], f"{rate:.1%}", f"{1 - rate:.1%}"))
-    st.dataframe(pd.DataFrame(rows, columns=["Stage", "Spikes", "Firing rate", "Sparsity"]), hide_index=True)
+    stage_outputs = pd.DataFrame(rows, columns=["Stage", "Spikes", "Firing rate", "Sparsity"])
+    st.dataframe(
+        stage_outputs.style.set_properties(subset=stage_outputs.columns[1:], color=OUTPUT_HIGH), hide_index=True,
+    )
     data = pd.DataFrame({
         "Timestep": range(1, len(per_step) + 1),
         "Step spikes": per_step.tolist(),
         "Cumulative spikes": per_step.cumsum(dim=0).tolist(),
     })
-    st.altair_chart(
-        alt.Chart(data).transform_fold(["Step spikes", "Cumulative spikes"], as_=["Measure", "Spikes"])
-        .mark_line(point=True).encode(
-            x=alt.X("Timestep:Q", axis=alt.Axis(tickMinStep=1)), y="Spikes:Q", color="Measure:N",
-            tooltip=["Timestep:Q", "Measure:N", "Spikes:Q"],
-        )
-    )
+    spikes_over_time = alt.Chart(data).transform_fold(["Step spikes", "Cumulative spikes"], as_=["Measure", "Spikes"])
+    st.altair_chart(output_traces(
+        spikes_over_time, y="Spikes:Q", series="Measure", value="Spikes",
+        tooltip=["Timestep:Q", "Measure:N", "Spikes:Q"],
+    ))
     st.caption("Totals count the final block output once. CPU timing includes telemetry collection and uses dense PyTorch operations.")
 
 
@@ -249,12 +263,10 @@ def show_temporal_prediction(result):
         for step, values in enumerate(result["temporal_probabilities"], 1)
         for label, probability in zip(result["class_labels"], values)
     ]
-    st.altair_chart(
-        alt.Chart(pd.DataFrame(rows, columns=["Timestep", "Sentiment", "Probability"])).mark_line(point=True)
-        .encode(
-            x=alt.X("Timestep:Q", axis=alt.Axis(tickMinStep=1)),
-            y=alt.Y("Probability:Q", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format="%")),
-            color="Sentiment:N", tooltip=["Timestep", "Sentiment", alt.Tooltip("Probability:Q", format=".1%")],
-        )
-    )
+    chart = alt.Chart(pd.DataFrame(rows, columns=["Timestep", "Sentiment", "Probability"]))
+    st.altair_chart(output_traces(
+        chart, y=alt.Y("Probability:Q", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(format="%")),
+        series="Sentiment", value="Probability", domain=[0, 1],
+        tooltip=["Timestep", "Sentiment", alt.Tooltip("Probability:Q", format=".1%")],
+    ))
     st.caption("At each step the classifier reads the mean activity accumulated so far. The last point is the final prediction.")
