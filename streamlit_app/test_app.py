@@ -16,6 +16,40 @@ def run_variants(app):
 
 
 class StreamlitAppTests(unittest.TestCase):
+    def test_computation_cards_follow_actual_forward_passes(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+
+        def cards():
+            return [element.proto.body for element in app.get("html") if 'class="explorer-run-card"' in element.proto.body]
+
+        self.assertEqual(cards(), [])
+        app.text_area(key="shared_text").set_value("that was a spectacular move")
+        run_variants(app)
+
+        first_cards = cards()
+        models = (*CONVENTIONAL_MODELS, "SNN")
+        self.assertEqual(len(first_cards), len(models))
+        for name, card in zip(models, first_cards):
+            result = app.session_state["inference_results"][name]
+            self.assertIn(f"<h4>{name}</h4>", card)
+            self.assertIn(f'data-pass-id="{result["forward_started_ns"]}"', card)
+            self.assertIn(f'{result["latency_ms"]:.2f} ms</span>', card)
+            self.assertIn(f'{result["evaluation"]["forward_bit_operations"]:,}</span>', card)
+
+        app.radio(key="intermediate_view").set_value("Attention scores").run()
+        self.assertEqual(cards(), first_cards)
+
+        timesteps = next(slider for slider in app.slider if slider.label == "Timesteps")
+        timesteps.set_value(1).run()
+        snn_update = cards()
+        self.assertEqual(snn_update[:3], first_cards[:3])
+        self.assertNotEqual(snn_update[3], first_cards[3])
+
+        run_variants(app)
+        for previous, current in zip(snn_update, cards()):
+            self.assertNotEqual(previous, current)
+        self.assertFalse(app.exception)
+
     def test_quiz_progress_uses_the_latest_submission_for_each_model(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
 

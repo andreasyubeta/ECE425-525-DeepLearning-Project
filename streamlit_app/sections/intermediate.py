@@ -5,6 +5,7 @@ import streamlit as st
 
 from streamlit_app.charts import draw_heatmap, show_probability_table
 from streamlit_app.inference import run_inference
+from streamlit_app.run_cards import show_run_cards
 from streamlit_app.snn_views import show_snn_result, snn_controls, update_snn_inference
 
 MODEL_NAMES = ("FP32", "INT8", "BNN", "SNN")
@@ -238,6 +239,9 @@ def render():
 
     saved = st.session_state["inference_results"]
     results = {name: saved[name] for name in submitted_models if name in saved}
+    errors = st.session_state["inference_errors"]
+    show_run_cards(MODEL_NAMES, results, submitted_models, errors)
+
     with st.container(border=True, key="lesson-card-predictions"):
         if results:
             st.subheader("Apply: what each variant predicts")
@@ -246,7 +250,7 @@ def render():
         if any(result["truncated"] for result in results.values()):
             st.caption("Long inputs were truncated to the relevant checkpoint's token limit.")
 
-        for model_name, error in st.session_state["inference_errors"].items():
+        for model_name, error in errors.items():
             st.error(f"Could not run {model_name}: {error}")
         if not results:
             return

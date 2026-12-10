@@ -143,7 +143,9 @@ def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=
     displayed_tokens = tokens[:MAX_LENGTH] or ["<unk>"]
     count = len(displayed_tokens)
     with torch.inference_mode():
+        forward_started_ns = time.perf_counter_ns()
         outputs = loaded.model.forward_with_intermediates(input_ids)
+        latency_ms = (time.perf_counter_ns() - forward_started_ns) / 1_000_000
         if hasattr(outputs, "as_dict"):
             outputs = outputs.as_dict()
     return {
@@ -154,6 +156,8 @@ def run_inference(model_name: str, text: str, *, checkpoint_path=None, settings=
         "class_labels": tuple(loaded.metadata["class_labels"]),
         "token_labels": [f"{index + 1}: {token}" for index, token in enumerate(displayed_tokens)],
         "truncated": len(tokens) > MAX_LENGTH,
+        "forward_started_ns": forward_started_ns,
+        "latency_ms": latency_ms,
         "evaluation": loaded.metrics_for(model_name, count),
         "attention_weights": outputs["attention_weights"][0, :, :count, :count].cpu(),
         "q": outputs["q"][0, :, :count, :].cpu(),
@@ -210,9 +214,9 @@ def run_snn_inference(loaded: LoadedModel, text: str, settings=None) -> dict:
     displayed = tokens[:length] or ["<unk>"]
     ids = vocabulary.batch_encode([text])[:, :len(displayed)].contiguous()
     with torch.inference_mode():
-        start = time.perf_counter()
+        forward_started_ns = time.perf_counter_ns()
         output = model.forward_with_intermediates(ids)
-        latency_ms = (time.perf_counter() - start) * 1_000
+        latency_ms = (time.perf_counter_ns() - forward_started_ns) / 1_000_000
     logits = output["logits"][0]
     probabilities = logits.softmax(dim=-1)
     confidence, prediction = probabilities.max(dim=-1)
@@ -227,6 +231,7 @@ def run_snn_inference(loaded: LoadedModel, text: str, settings=None) -> dict:
         "truncated": len(tokens) > length,
         "evaluation": loaded.metrics_for("SNN", len(displayed), model.neuron_settings.timesteps),
         "max_length": length,
+        "forward_started_ns": forward_started_ns,
         "latency_ms": latency_ms,
         "parameter_count": sum(parameter.numel() for parameter in model.parameters()),
         "trained_settings": model.config.neurons,
