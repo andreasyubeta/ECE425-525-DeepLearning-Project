@@ -10,6 +10,8 @@ import time
 
 import torch
 
+from quantized_embeddings import PackedBinaryEmbedding, PackedInt8Embedding, token_embedding_storage_bytes
+
 try:
     import resource
 except ImportError:  # Windows does not provide process high-water RSS.
@@ -27,16 +29,24 @@ def process_peak_rss_bytes():
 
 
 def model_statistics(model):
-    """Count registered and packed quantized weights without missing INT8 linears."""
+    """Count logical parameters and the stored payload, including packed lookups."""
     tensors = list(model.parameters())
+    packed_embeddings = [
+        module for module in model.modules()
+        if isinstance(module, (PackedBinaryEmbedding, PackedInt8Embedding))
+    ]
     for module in model.modules():
         if isinstance(module, torch.ao.nn.quantized.dynamic.Linear):
             tensors.append(module.weight())
             if module.bias() is not None:
                 tensors.append(module.bias())
     return {
-        "parameter_count": sum(tensor.numel() for tensor in tensors),
-        "parameter_storage_bytes": sum(tensor.numel() * tensor.element_size() for tensor in tensors),
+        "parameter_count": sum(tensor.numel() for tensor in tensors) + sum(
+            module.num_embeddings * module.embedding_dim for module in packed_embeddings
+        ),
+        "parameter_storage_bytes": sum(tensor.numel() * tensor.element_size() for tensor in tensors) + sum(
+            token_embedding_storage_bytes(module) for module in packed_embeddings
+        ),
     }
 
 

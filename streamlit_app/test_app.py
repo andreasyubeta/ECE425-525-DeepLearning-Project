@@ -1,11 +1,13 @@
 """Verify the shared-input explorer against the committed checkpoints."""
 
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
+from streamlit_app.metrics import format_memory
 
 APP_PATH = Path(__file__).with_name("app.py")
 CONVENTIONAL_MODELS = ("FP32", "INT8", "BNN")
@@ -16,6 +18,74 @@ def run_variants(app):
 
 
 class StreamlitAppTests(unittest.TestCase):
+    def test_recommender_displays_all_models_within_each_budget_in_rank_order(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+
+        def recommendation():
+            return next(
+                (element.proto.body for element in app.get("html")
+                 if 'class="explorer-matching-models"' in element.proto.body),
+                "",
+            )
+
+        self.assertEqual(re.findall(r"<h4>([^<]+)</h4>", recommendation()), ["BNN", "FP32", "INT8", "SNN"])
+        app.multiselect(key="recommender_models").set_value(["FP32", "INT8"]).run()
+        self.assertEqual(re.findall(r"<h4>([^<]+)</h4>", recommendation()), ["FP32", "INT8"])
+        app.selectbox(key="recommender_method").set_value("Balanced").run()
+        self.assertEqual(re.findall(r"<h4>([^<]+)</h4>", recommendation()), ["INT8", "FP32"])
+        self.assertIn("<dt>Throughput (est.)</dt><dd>104.6 inferences/s</dd>", recommendation())
+        app.selectbox(key="recommender_method").set_value("Highest validation accuracy").run()
+        app.slider(key="recommender_throughput").set_value(50).run()
+        self.assertEqual(re.findall(r"<h4>([^<]+)</h4>", recommendation()), ["INT8"])
+
+        app.slider(key="recommender_memory").set_value(100).run()
+        self.assertEqual(recommendation(), "")
+        estimates = next(frame.value for frame in app.dataframe if "Budget fit" in frame.value)
+        self.assertEqual(estimates.set_index("Candidate").loc["INT8", "Budget fit"], "Outside limits (memory)")
+
+        app.multiselect(key="recommender_models").set_value(["BNN"]).run()
+        self.assertIn("<h4>BNN</h4>", recommendation())
+        app.slider(key="recommender_energy").set_value(208.0).run()
+        self.assertIn("<dt>Compute energy per inference (est.)</dt><dd>205.5 µJ</dd>", recommendation())
+        app.number_input(key="recommender_energy_per_op").set_value(2.0).run()
+        self.assertEqual(recommendation(), "")
+        self.assertTrue(any("No selected model meets all three limits" in item.value for item in app.warning))
+
+        app.multiselect(key="recommender_models").set_value(["SNN"]).run()
+        app.slider(key="recommender_memory").set_value(app.slider(key="recommender_memory").proto.max)
+        app.slider(key="recommender_energy").set_value(app.slider(key="recommender_energy").proto.max)
+        app.slider(key="recommender_throughput").set_value(0).run()
+        self.assertIn("<h4>SNN</h4>", recommendation())
+        self.assertIn("<dt>Trained timesteps</dt><dd>4</dd>", recommendation())
+
+        app.multiselect(key="recommender_models").set_value([]).run()
+        self.assertEqual(recommendation(), "")
+        self.assertEqual(app.subheader[-1].value, "Choosing a model for deployment")
+        self.assertFalse(app.exception)
+
+    def test_recommender_rescales_sliders_from_selected_models_and_hardware(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        keys = ("recommender_memory", "recommender_energy", "recommender_throughput")
+
+        def slider_maxima():
+            return tuple(app.slider(key=key).proto.max for key in keys)
+
+        self.assertEqual(slider_maxima(), (1800, 1300, 130))
+        app.slider(key="recommender_memory").set_value(1200.0).run()
+        app.multiselect(key="recommender_models").set_value(["BNN"]).run()
+        self.assertEqual(slider_maxima(), (70, 210, 130))
+        self.assertEqual(app.slider(key="recommender_memory").value, 70)
+
+        app.multiselect(key="recommender_models").set_value(["FP32"]).run()
+        self.assertEqual(slider_maxima(), (1700, 1300, 30))
+        self.assertEqual(app.slider(key="recommender_memory").value, 1200)
+        app.number_input(key="recommender_capacity").set_value(0.1).run()
+        app.number_input(key="recommender_energy_per_op").set_value(0.001).run()
+        for key, upper in zip(keys, (1700, 2, 0.09)):
+            self.assertAlmostEqual(app.slider(key=key).proto.max, upper)
+        self.assertEqual(app.slider(key="recommender_throughput").proto.step, 0.001)
+        self.assertFalse(app.exception)
+
     def test_computation_cards_follow_actual_forward_passes(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
 
@@ -67,12 +137,29 @@ class StreamlitAppTests(unittest.TestCase):
         app.button(key="FormSubmitter:quiz_BNN-Check Answers").click().run()
         self.assertEqual(progress(), [0, 50, 100, 0])
 
-        app.radio(key="quiz_INT8_1").set_value("The same trained model with different precisions").run()
+        app.radio(key="quiz_INT8_1").set_value("The trained FP32 checkpoint").run()
         self.assertEqual(progress(), [0, 50, 100, 0])
 
-        app.radio(key="quiz_INT8_1").set_value("The same trained model with different precisions")
+        app.radio(key="quiz_INT8_1").set_value("The trained FP32 checkpoint")
         app.button(key="FormSubmitter:quiz_INT8-Check Answers").click().run()
         self.assertEqual(progress(), [0, 100, 100, 0])
+        self.assertFalse(app.exception)
+
+    def test_snn_quiz_explains_subtractive_reset_after_a_fixed_reset_answer(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        app.radio(key="quiz_SNN_0").set_value("When its membrane potential reaches the threshold")
+        reset_question = app.radio(key="quiz_SNN_1")
+        self.assertEqual(reset_question.label, "When does a neuron in our model fire, and what happens to its voltage?")
+        reset_question.set_value("It fires above the threshold and resets its voltage to zero.")
+        app.button(key="FormSubmitter:quiz_SNN-Check Answers").click().run()
+        feedback = next(item.value for item in app.error if reset_question.label in item.value)
+        self.assertIn("Resetting to zero is common", feedback)
+        self.assertIn("Our neuron immediately subtracts the threshold value", feedback)
+
+        app.radio(key="quiz_SNN_1").set_value("It fires above the threshold and subtracts the threshold from its voltage.")
+        app.button(key="FormSubmitter:quiz_SNN-Check Answers").click().run()
+        self.assertTrue(any(reset_question.label in item.value for item in app.success))
+        self.assertEqual(app.get("progress")[-1].proto.value, 100)
         self.assertFalse(app.exception)
 
     def test_shared_sentence_shows_all_checkpoints_and_probability_tables(self):
@@ -99,6 +186,37 @@ class StreamlitAppTests(unittest.TestCase):
 
     def test_evaluation_table_compares_all_four_variants(self):
         app = AppTest.from_file(str(APP_PATH), default_timeout=20).run()
+        model_cards = next(
+            element.proto.body for element in app.get("html") if 'class="explorer-model-grid"' in element.proto.body
+        )
+        cards = model_cards.split("</article>")
+        expected = (
+            ("FP32", "82.41%", "FP32 (32-bit)", "1.60 MiB", "1,245,843,456"),
+            ("INT8", "82.32%", "INT8 (8-bit)", "441.3 KiB", "239,087,616"),
+            ("BNN", "84.59%", "Binary (1-bit)", "61.6 KiB", "205,529,088"),
+        )
+        for card, (name, accuracy, precision, memory, bit_operations) in zip(cards, expected):
+            self.assertIn(f"<h4>{name}</h4>", card)
+            self.assertIn(f"<dt>Validation accuracy</dt><dd>{accuracy}</dd>", card)
+            self.assertIn(f"<dt>Weight precision</dt><dd>{precision}</dd>", card)
+            self.assertIn(f"<dt>Total parameter memory (est.)</dt><dd>{memory}</dd>", card)
+            self.assertIn("<dt>Parameter count</dt><dd>419,650</dd>", card)
+            self.assertIn(
+                f"<dt>Bit operations per forward pass (32 tokens, est.)</dt><dd>{bit_operations}</dd>", card,
+            )
+        self.assertIn("<dt>Trained timesteps</dt><dd>4</dd>", cards[3])
+        self.assertNotIn("Bit operations per forward pass", cards[3])
+
+        methodology = next(
+            panel for panel in app.expander if panel.label == "How model card metrics are calculated"
+        )
+        explanations = methodology.markdown[0].value
+        for metric in (
+            "Validation accuracy", "Weight precision", "Total parameter memory (est.)",
+            "Parameter count", "Bit operations per forward pass (est.)", "SNN spike encoding and trained timesteps",
+        ):
+            self.assertIn(f"**{metric}**", explanations)
+
         app.text_area(key="shared_text").set_value("A wonderful movie!")
         run_variants(app)
         self.assertFalse(app.exception)
@@ -111,17 +229,20 @@ class StreamlitAppTests(unittest.TestCase):
             list(rows["Validation source"]), ["Shared SST-2 holdout (6,735 examples)"] * 4,
         )
         self.assertEqual(list(rows["Tokens"]), [4] * 4)
+        self.assertEqual(rows.loc["FP32", "Validation accuracy"], "82.41%")
         self.assertEqual(rows.loc["BNN", "Forward bit ops (est.)"], "10,559,488")
         self.assertTrue(any(
             "Binary weights in query, key, value, attention output, first feed-forward, second feed-forward, classifier"
             in caption.value for caption in app.caption
         ))
-        for name, expected_bytes in {"FP32": 1_678_600, "INT8": 1_579_912, "BNN": 1_551_128, "SNN": 1_815_816}.items():
+        self.assertEqual(rows.loc["INT8", "Token embedding memory"], "398.4 KiB")
+        self.assertEqual(rows.loc["BNN", "Token embedding memory"], "46.9 KiB")
+        for name, expected_bytes in {"FP32": 1_678_600, "INT8": 451_912, "BNN": 63_128, "SNN": 1_815_816}.items():
             metrics = app.session_state["inference_results"][name]["evaluation"]
             self.assertIsNotNone(metrics["validation_accuracy"])
             self.assertEqual(metrics["deployment_bytes"], expected_bytes)
             self.assertEqual(rows.loc[name, "Validation accuracy"], f"{metrics['validation_accuracy']:.2%}")
-            self.assertEqual(rows.loc[name, "Parameter memory (est.)"], f"{expected_bytes / 1024**2:.2f} MiB")
+            self.assertEqual(rows.loc[name, "Parameter memory (est.)"], format_memory(expected_bytes))
             self.assertEqual(rows.loc[name, "Forward bit ops (est.)"], f"{metrics['forward_bit_operations']:,}")
 
     def test_all_heatmaps_heads_and_differences_reuse_submitted_results(self):

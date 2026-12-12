@@ -1,9 +1,7 @@
 """Binary-weight transformer variant for the SST-2 project.
 
-The BNN keeps the same embeddings, encoder dimensions, feed-forward network,
-normalization, residual path, pooling, and classifier as the FP32 baseline.
-The attention projections, feed-forward layers, and classifier use binary weights.
-The underlying trainable parameters stay FP32 so an STE can update them.
+The BNN keeps the FP32 baseline's dimensions. The token lookup and seven
+linear layers use binary weights while latent training parameters stay FP32.
 """
 
 from __future__ import annotations
@@ -22,6 +20,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from data.preprocessing import MAX_LENGTH, PAD_ID, VOCAB_SIZE
+from quantized_embeddings import PackedBinaryEmbedding
 
 
 EMBED_DIM = 64
@@ -58,6 +57,14 @@ class _BinarySignSTE(torch.autograd.Function):
 
 def binary_sign_ste(weight: torch.Tensor, clip_value: float = STE_CLIP_VALUE) -> torch.Tensor:
     return _BinarySignSTE.apply(weight, clip_value)
+
+
+class BinaryTrainingEmbedding(nn.Embedding):
+    """Present binary token rows to the encoder and train the latent FP32 rows."""
+
+    def forward(self, ids):
+        rows = binary_sign_ste(super().forward(ids))
+        return rows.masked_fill(ids.eq(self.padding_idx).unsqueeze(-1), 0.0)
 
 
 class BinaryLinear(nn.Module):
@@ -220,10 +227,12 @@ class BNNSentimentTransformer(nn.Module):
         self.load_state_dict(mapped, strict=True)
 
     def clamp_binary_parameters_(self) -> None:
-        """Keep the latent binary-layer weights inside the STE pass-through range."""
+        """Keep latent binary weights inside the STE pass-through range."""
         with torch.no_grad():
             for name in self.binary_layers:
                 getattr(self, name).weight.clamp_(-STE_CLIP_VALUE, STE_CLIP_VALUE)
+            if isinstance(self.token_embedding, BinaryTrainingEmbedding):
+                self.token_embedding.weight.clamp_(-STE_CLIP_VALUE, STE_CLIP_VALUE)
 
     def _split_heads(self, tensor: torch.Tensor) -> torch.Tensor:
         batch_size, sequence_length, _ = tensor.shape
@@ -337,7 +346,10 @@ def load_bnn_checkpoint(checkpoint_path: str | Path) -> tuple[BNNSentimentTransf
         dropout=float(config.get("dropout", 0.1)),
         binary_layers=binarization.get("binary_layers", QKV_LAYER_NAMES),
     )
-    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    state = checkpoint["model_state_dict"]
+    if "token_embedding.packed_weight" in state:
+        model.token_embedding = PackedBinaryEmbedding(VOCAB_SIZE, EMBED_DIM)
+    model.load_state_dict(state, strict=True)
     model.clamp_binary_parameters_()
     model.eval()
     return model, checkpoint

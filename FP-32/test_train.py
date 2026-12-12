@@ -3,6 +3,7 @@
 # and writes a checkpoint that can be restored for inference without SST-2 access.
 
 import contextlib
+import hashlib
 import io
 import importlib.util
 import json
@@ -24,6 +25,54 @@ train_spec.loader.exec_module(train)
 
 
 class TrainingTests(unittest.TestCase):
+    def test_fine_tuning_starts_from_source_weights_and_preserves_the_source(self):
+        vocabulary = Vocabulary(["good movie", "bad movie"])
+        examples = {"sentence": ["good movie", "bad movie"], "label": [1, 0]}
+        model = FP32SentimentTransformer(dropout=0.2)
+        state = model.state_dict()
+        create_optimizer = torch.optim.AdamW
+
+        def verify_initial_parameters(parameters, **settings):
+            parameters = list(parameters)
+            for parameter, initial in zip(parameters, state.values(), strict=True):
+                torch.testing.assert_close(parameter, initial)
+            return create_optimizer(parameters, **settings)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            vocabulary_path = root / "vocabulary.json"
+            vocabulary.save(vocabulary_path)
+            baseline = root / "fp32.pt"
+            fine_tuned = root / "fp32_finetuned.pt"
+            torch.save({
+                "model_state_dict": state,
+                "model_config": {"dropout": 0.2},
+                "vocabulary_sha256": vocabulary_fingerprint(vocabulary_path),
+                "epoch": 5,
+            }, baseline)
+            original = baseline.read_bytes()
+            with (
+                patch.object(train, "prepare_data", return_value=({"train": examples, "validation": examples}, vocabulary)),
+                patch.object(train, "PROJECT_ROOT", root),
+                patch.object(train, "DEFAULT_VOCABULARY_PATH", vocabulary_path),
+                patch.object(train, "DEFAULT_CHECKPOINT_PATH", baseline),
+                patch.object(train, "DEFAULT_FINE_TUNED_PATH", fine_tuned),
+                patch.object(train.torch.optim, "AdamW", side_effect=verify_initial_parameters),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                with self.assertRaisesRegex(ValueError, "separate"):
+                    train.train(init_checkpoint=baseline, checkpoint_path=baseline)
+                result = train.train(
+                    init_checkpoint=baseline, epochs=1, device="cpu", log_path=root / "fine_tuning.jsonl",
+                )
+            self.assertEqual(result, fine_tuned.resolve())
+            self.assertEqual(baseline.read_bytes(), original)
+            saved = torch.load(result, map_location="cpu", weights_only=True)
+            self.assertEqual(saved["source_fp32_sha256"], hashlib.sha256(original).hexdigest())
+            self.assertEqual(saved["source_fp32_epoch"], 5)
+            self.assertEqual(saved["model_config"]["dropout"], 0.2)
+            self.assertFalse(torch.equal(saved["model_state_dict"]["classifier.weight"], state["classifier.weight"]))
+
     def test_training_saves_best_epoch_and_restores_identical_predictions(self):
         vocabulary = Vocabulary(["good movie", "bad movie"])
         # No test split is supplied: training and checkpoint selection must not

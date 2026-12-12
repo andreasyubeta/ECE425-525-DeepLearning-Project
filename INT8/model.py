@@ -2,8 +2,8 @@
 
 The model mirrors the trained FP32 architecture, but exposes Q/K/V projections
 as explicit Linear modules so they can be dynamically quantized and inspected by
-the Streamlit application. Embeddings, LayerNorm, residual math, softmax, and
-other non-Linear operations remain FP32.
+the Streamlit application. The exported token table uses signed bytes and row
+scales. Looked-up vectors, positional embeddings and non-Linear math use FP32.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from data.preprocessing import MAX_LENGTH, PAD_ID, VOCAB_SIZE
+from quantized_embeddings import PackedInt8Embedding
 
 
 EMBED_DIM = 64
@@ -71,9 +72,9 @@ class INT8SentimentTransformer(nn.Module):
     V, attention weights, and FFN activations without forward hooks.
 
     Before quantization, ``load_from_fp32_state_dict`` maps the trained FP32
-    checkpoint into this equivalent architecture. After dynamic quantization,
-    Linear weights are stored as qint8 while the modules accept/return FP32
-    activations. This is inference-only; do not train the quantized model.
+    checkpoint into this equivalent architecture. The fine-tuning model uses
+    fake-quantized token rows. The inference export uses packed token rows and
+    qint8 linear weights with FP32 inputs and outputs.
     """
 
     def __init__(self, dropout: float = 0.1) -> None:
@@ -293,10 +294,10 @@ def quantize_dynamic_int8(model: INT8SentimentTransformer) -> INT8SentimentTrans
     return quantized
 
 
-def build_int8_from_fp32_checkpoint(
+def build_float_from_fp32_checkpoint(
     checkpoint_path: str | Path,
 ) -> tuple[INT8SentimentTransformer, dict[str, Any]]:
-    """Restore FP32 weights, map them to the explicit model, then quantize."""
+    """Restore FP32 weights and map them to the explicit architecture."""
     checkpoint_path = Path(checkpoint_path)
     checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
     config = checkpoint.get("model_config", {})
@@ -317,8 +318,22 @@ def build_int8_from_fp32_checkpoint(
 
     model = INT8SentimentTransformer(dropout=float(config.get("dropout", 0.1)))
     model.load_from_fp32_state_dict(checkpoint["model_state_dict"])
-    model.eval()
-    return quantize_dynamic_int8(model), checkpoint
+    return model.eval(), checkpoint
+
+
+def export_int8(model: INT8SentimentTransformer) -> INT8SentimentTransformer:
+    """Pack token rows and convert linear layers for CPU inference."""
+    exported = quantize_dynamic_int8(model)
+    exported.token_embedding = PackedInt8Embedding.from_weight(model.token_embedding.weight)
+    return exported.eval()
+
+
+def build_int8_from_fp32_checkpoint(
+    checkpoint_path: str | Path,
+) -> tuple[INT8SentimentTransformer, dict[str, Any]]:
+    """Convert the original FP32 weights without fine-tuning."""
+    model, checkpoint = build_float_from_fp32_checkpoint(checkpoint_path)
+    return export_int8(model), checkpoint
 
 
 def load_int8_checkpoint(checkpoint_path: str | Path) -> tuple[INT8SentimentTransformer, dict[str, Any]]:
@@ -328,6 +343,9 @@ def load_int8_checkpoint(checkpoint_path: str | Path) -> tuple[INT8SentimentTran
     config = checkpoint.get("model_config", {})
     model = INT8SentimentTransformer(dropout=float(config.get("dropout", 0.1)))
     model = quantize_dynamic_int8(model)
-    model.load_state_dict(checkpoint["model_state_dict"], strict=True)
+    state = checkpoint["model_state_dict"]
+    if "token_embedding.packed_weight" in state:
+        model.token_embedding = PackedInt8Embedding(VOCAB_SIZE, EMBED_DIM)
+    model.load_state_dict(state, strict=True)
     model.eval()
     return model, checkpoint
