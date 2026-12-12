@@ -536,10 +536,9 @@ The project builds on transformer attention concepts introduced in *Attention Is
 ## Acknowledgments
 
 Developed for the University of Arizona ECE 425/525 course.
+
 We acknowledge the use of ChatGPT and Claude as AI-assisted tools for brainstorming, debugging support, writing refinement, and project development.
+
 Instructor: Jyotikrishna Dass
 
 
-Developed for the University of Arizona ECE 425/525 course.
-
-Instructor: **Jyotikrishna Dass**
