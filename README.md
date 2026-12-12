@@ -11,8 +11,6 @@ An interactive Visual AI application for comparing conventional and hardware-fri
 
 - **Live Application:** https://efficienttransformerexplorer.streamlit.app/
 - **Source Code:** https://github.com/andreasyubeta/ECE425-525-DeepLearning-Project
-- **Demo Video:** TODO: Add final demonstration video link
-
 ---
 
 ## Project Overview
