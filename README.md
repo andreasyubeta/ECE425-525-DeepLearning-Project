@@ -1,280 +1,369 @@
-# ECE425-525-DeepLearning-Project
-An interactive Streamlit application for exploring hardware-friendly transformer
-models for sentiment classification. FP32, INT8, SNN, and BNN share the same
-SST-2 data splits, tokenizer, and vocabulary so their behavior can be compared.
+Efficient Transformers Explorer
+An interactive Visual AI application for comparing conventional and hardware-friendly transformer models for sentiment classification.
+Team: Noah Monroe, Andreas Yubeta, and Aidan Deogracias
+Course: ECE 425/525
+Instructor: Jyotikrishna Dass
+University of Arizona
+Links
+Live Application: https://efficienttransformerexplorer.streamlit.app/
+Source Code: https://github.com/andreasyubeta/ECE425-525-DeepLearning-Project
 
-The Streamlit application lives in [`streamlit_app/`](streamlit_app/README.md),
-which includes setup and run instructions. The [SNN development report](SNN/README.md)
-covers the spiking architecture, training, and measured SST-2 results.
+Project Overview
+The Efficient Transformers Explorer is a Streamlit application designed to make the tradeoffs between conventional and hardware-friendly neural networks easier to understand.
+The project compares four transformer-based sentiment classifiers on the SST-2 dataset:
+FP32 — standard 32-bit floating-point transformer
+INT8 — transformer with an 8-bit quantized token embedding table and dynamically quantized linear layers
+BNN — Binary Neural Network using packed 1-bit token embeddings and binary linear weights
+SNN — Spiking Neural Network using leaky integrate-and-fire neurons and temporal spike-based computation
+All four variants use the same SST-2 preprocessing, tokenizer, vocabulary, and sentiment-classification task so that users can compare their behavior under consistent inputs.
+The goal is not simply to determine which model has the highest accuracy. Instead, the application allows users to explore the tradeoffs between:
+prediction accuracy
+prediction confidence
+parameter memory
+estimated bit operations
+internal transformer representations
+attention behavior
+numerical precision
+spiking activity
+CPU inference behavior
 
-Shared SST-2 loading, splitting, and JSON vocabulary handling live in
-[`data/preprocessing.py`](data/README.md). Prepare the data with
-`python3 -m data.preprocessing` after installing `FP-32/requirements.txt`.
+Interface
+The application is organized as a learning path with four sections:
+Introduction
+Introduces the dataset, model pipeline, and purpose of the project.
+Remember and Understand
+Explains FP32, quantization, binary weights, transformers, and spiking neurons using interactive examples and quizzes.
+Apply and Analyze
+Allows the user to enter a sentence and compare FP32, INT8, BNN, and SNN predictions, confidence, attention, internal features, and computation estimates.
+Evaluate and Create
+Allows users to compare models under memory, energy, and throughput constraints and explore which architecture best satisfies a given deployment scenario.
+Screenshot
 
-## Directory layout
+Final Model Results
+All four final checkpoints were evaluated on the same 6,735-example SST-2 validation holdout.
+Model
+Validation Accuracy
+Estimated Parameter Memory
+Main Representation
+FP32
+82.41%
+1.60 MiB
+FP32
+INT8
+82.32%
+441.3 KiB
+INT8 embeddings and linear weights
+BNN
+84.59%
+61.6 KiB
+1-bit embeddings and binary weights
+SNN
+82.00%
+1.73 MiB
+FP32 parameters with spike-based activity
 
-FP32, INT8, SNN, and BNN inference use their trained checkpoints.
+These values describe the final checkpoints included with the application. The models do not all use identical training procedures or architectures, so the accuracy results should not be interpreted as proving that one numerical representation is inherently more accurate than another.
+The memory and bit-operation values shown in the application are analytical deployment estimates rather than direct measurements of energy consumption on specialized hardware.
 
-```text
+Shared Data and Preprocessing
+The project uses the SST-2 sentiment-classification dataset from GLUE.
+The shared data pipeline produces:
+60,614 training examples
+6,735 internal validation examples
+872 held-out labeled test examples
+The default random seed is:
+42
+The vocabulary contains up to:
+6,000 tokens
+Inputs are:
+converted to lowercase
+tokenized using the shared vocabulary
+padded or truncated to a maximum of 32 tokens
+Special vocabulary IDs include:
+<pad> = 0
+<unk> = 1
+Only training sentences are used to construct the vocabulary.
+The shared vocabulary is stored in:
+data/vocabulary.json
+
+Model Architecture
+FP32, INT8, and BNN
+These three variants use the same basic transformer architecture:
+Setting
+Value
+Vocabulary size
+6,000
+Maximum sequence length
+32
+Embedding dimension
+64
+Attention heads
+2
+Features per head
+32
+Encoder layers
+1
+Feed-forward hidden dimension
+128
+Output classes
+2
+Dropout
+0.1
+
+The transformer uses standard scaled dot-product attention:
+Q = XWQ
+K = XWK
+V = XWV
+Attention = softmax(QKᵀ / √dk)
+The feed-forward network expands each token representation from:
+64 → 128 → 64
+The final output is pooled and classified into:
+Negative
+Positive
+INT8
+The INT8 model begins from the trained FP32 model.
+It uses:
+symmetric per-row INT8 quantization for the token embedding table
+dynamic INT8 quantization for seven linear layers:
+query projection
+key projection
+value projection
+attention output projection
+first feed-forward layer
+second feed-forward layer
+classifier
+Position embeddings, normalization, residual operations, softmax, and other nonlinear operations remain floating point.
+BNN
+The BNN also begins from the FP32 checkpoint.
+During inference it uses:
+packed 1-bit token embeddings
+binary weights in the same seven major linear layers
+Binary weights are represented as:
+-1 or +1
+Training retains latent FP32 parameters and uses a Straight-Through Estimator (STE) so gradients can pass through the binary sign operation.
+Activations, biases, position embeddings, normalization, residual operations, softmax, and attention arithmetic remain floating point.
+SNN
+The SNN is a separate spiking transformer architecture.
+Its main settings include:
+Setting
+Value
+Embedding dimension
+64
+Attention heads
+4
+Features per head
+16
+Encoder blocks
+2
+Feed-forward hidden dimension
+128
+Trained timesteps
+4
+Firing threshold
+1.0
+Membrane decay
+0.90
+
+The SNN uses leaky integrate-and-fire neurons and surrogate-gradient training.
+The application allows users to interactively modify:
+simulation timesteps
+firing threshold
+membrane decay
+and inspect how those changes affect spiking activity and predictions.
+
+Training Summary
+Model
+Training Method
+Batch Size
+Epochs
+FP32
+AdamW fine-tuning
+64
+3 additional
+INT8
+Fine-tuning from FP32 with quantized embedding forward pass
+64
+3
+BNN
+Fine-tuning from FP32 using binary weights and STE
+64
+12
+SNN
+Trained from scratch with surrogate-gradient BPTT
+32
+6
+
+The SNN was trained using a subset of 12,000 training examples because temporal spiking simulation is more computationally expensive.
+Model-specific training details are available in:
+FP-32/README.md
+INT8/README.md
+BNN/README.md
+SNN/README.md
+
+Repository Structure
 ECE425-525-DeepLearning-Project/
-├── README.md
+│
 ├── FP-32/
 │   ├── model.py
 │   ├── Train.py
 │   ├── test_model.py
-│   ├── test_train.py
-│   ├── requirements.txt
 │   └── README.md
+│
 ├── INT8/
-│   ├── model.py                 # Explicit attention, INT8 linears and token lookup
-│   ├── Train.py                 # Fine-tune with 8-bit token rows and export
+│   ├── model.py
+│   ├── Train.py
 │   ├── test_model.py
-│   ├── test_train.py
-│   ├── requirements.txt         # Planned
 │   └── README.md
-├── SNN/
-│   ├── model.py                 # Temporal spiking sentiment Transformer
-│   ├── Train.py                 # SST-2 training and activity logging
-│   ├── checkpoint.py            # Validation and restoration
-│   ├── evaluate.py              # SST-2 evaluation and neuron-setting sweeps
-│   ├── test_model.py
-│   ├── test_training.py
-│   ├── requirements.txt
-│   └── README.md
+│
 ├── BNN/
-│   ├── model.py                 # Binary token lookup and seven binary linear layers
-│   ├── Train.py                 # Fine-tune with a straight-through estimator
+│   ├── model.py
+│   ├── Train.py
 │   ├── test_model.py
-│   ├── README.md
-│   └── BNN_Work
+│   └── README.md
+│
+├── SNN/
+│   ├── model.py
+│   ├── Train.py
+│   ├── evaluate.py
+│   ├── test_model.py
+│   └── README.md
+│
 ├── data/
-│   ├── __init__.py
 │   ├── preprocessing.py
 │   ├── load_sst2.py
 │   ├── vocabulary.json
-│   ├── test_preprocessing.py
-│   ├── test_vocabulary_compatibility.py
 │   └── README.md
-├── quantized_embeddings.py      # Trainable INT8 lookup and packed token tables
-└── streamlit_app/
-    ├── app.py
-    ├── sections/                # Scrollable learning path and model explorer
-    ├── inference.py
-    ├── snn_views.py
-    ├── charts.py
-    ├── test_snn.py
-    ├── test_app.py
-    ├── test_inference.py
-    ├── requirements.txt
-    ├── README.md
-    └── checkpoints/
-        ├── fp32.pt              # Original FP32 source checkpoint for fine-tuning
-        ├── fp32_finetuned.pt    # FP32 checkpoint used by Streamlit
-        ├── int8.pt              # Quantized INT8 weights and metadata
-        ├── int8_metrics.json    # Exported evaluation and model-size metrics
-        ├── snn.pt               # Trained SNN weights and metadata
-        ├── bnn.pt               # Trained BNN weights and metadata
-        └── bnn_metrics.json    # Exported evaluation and binary-weight metrics
-```
+│
+├── streamlit_app/
+│   ├── app.py
+│   ├── inference.py
+│   ├── metrics.py
+│   ├── charts.py
+│   ├── snn_views.py
+│   ├── sections/
+│   ├── checkpoints/
+│   ├── requirements.txt
+│   └── README.md
+│
+├── quantized_embeddings.py
+├── training_data.py
+├── training_metrics.py
+└── README.md
 
-### Files within each model directory
+Checkpoints
+The checkpoints used by the live application are stored in:
+streamlit_app/checkpoints/
+The primary files are:
+fp32_finetuned.pt
+int8.pt
+bnn.pt
+snn.pt
+The original:
+fp32.pt
+is also retained as the source checkpoint used for INT8 and BNN fine-tuning.
 
-Each model directory follows the same division of responsibilities.
-The tracked training entry points are `FP-32/Train.py`, `INT8/Train.py`,
-`SNN/Train.py`, and `BNN/Train.py`.
-
-| File | Purpose |
-| --- | --- |
-| `model.py` | Define the architecture, layers, and forward pass. Accept token-ID tensors and return class scores. Import shared preprocessing constants as needed; importing the architecture should not load data or train a model. |
-| `train.py` | Import the architecture and call `data.preprocessing.prepare_data()`. Create batches, optimize or prepare the model, validate it, and export its checkpoint for inference. |
-| `test_model.py` | Check model outputs, input handling, precision, and model-specific operations. |
-| `test_train.py` | Check training updates, checkpoint selection, saving, and restoration for inference. |
-| `requirements.txt` | Declare dependencies needed to train and use that model. |
-| `README.md` | Explain the variant, commands, settings, tests, and checkpoint format. |
-
-## Training and fine-tuning
-
-The table describes the checkpoints shipped with Streamlit. The shared dataset
-is GLUE SST-2. The full split has 60,614 training examples, 6,735 internal
-validation examples, and 872 held-out labeled test examples. The SNN used
-subsets of the training and internal validation splits.
-
-| Model | How the checkpoint was produced | Epochs and elapsed time | Checkpoint |
-| --- | --- | --- | --- |
-| [FP32](FP-32/README.md#three-epoch-fine-tuning-comparison) | Fine-tuned the original FP32 checkpoint on all 60,614 training examples with AdamW and supervised cross-entropy. | 3 additional epochs. Saved fine-tuning epoch 3. | `fp32_finetuned.pt` |
-| [INT8](INT8/README.md#measured-results) | Started from FP32 epoch 5 and fine-tuned with 8-bit token rows. Each export packs the token table and applies dynamic INT8 to all seven linear layers. | 3 fine-tuning epochs, about 32 seconds on an Apple arm64 CPU. Saved epoch 3. | `int8.pt` |
-| [SNN](SNN/README.md#measured-cpu-results) | Trained from scratch on 12,000 training examples with AdamW and surrogate-gradient backpropagation through time. | 6 training epochs, about 194 seconds end to end on an Apple arm64 CPU. Saved epoch 3. | `snn.pt` |
-| [BNN](BNN/README.md#measured-results) | Started from FP32 epoch 5 and fine-tuned with binary token rows and all seven binary linear layers using a clipped straight-through estimator. | 12 fine-tuning epochs, about 104 seconds on an Apple arm64 CPU. Saved epoch 12. | `bnn.pt` |
-
-Checkpoints are under `streamlit_app/checkpoints/`. See the model guides for
-optimizer settings, validation selection, and timing details. The original
-`fp32.pt` remains the source checkpoint for INT8 and BNN training.
-
-### Quantized token tables
-
-| Model | Token table | Estimated total parameter storage | Validation accuracy | Held-out test accuracy |
-| --- | ---: | ---: | ---: | ---: |
-| INT8 | 398.4 KiB, including FP32 row scales | 441.3 KiB | 82.32% | 79.24% |
-| BNN | 46.9 KiB, packed signs | 61.6 KiB | 84.59% | 80.39% |
-
-The FP32 token table uses 1,500 KiB. The BNN total assumes one bit per linear
-weight. The shipped PyTorch checkpoint stores the binary token table packed
-and uses FP32 tensors for the linear layers. [Storage and forward estimates](streamlit_app/README.md#validation-and-deployment-estimates)
-
-### Shared data and preprocessing
-
-| File | Purpose |
-| --- | --- |
-| `data/__init__.py` | Make shared preprocessing available through the `data` Python package. |
-| `data/preprocessing.py` | Load SST-2, make reproducible splits, define `Vocabulary`, and save/load its JSON mapping. `prepare_data()` returns the splits and shared vocabulary. |
-| `data/load_sst2.py` | Keep the earlier loader import and standalone inspection command available; delegate loading to `preprocessing.py`. |
-| `data/vocabulary.json` | Store the shared token-to-ID mapping: up to 6,000 entries, including padding ID 0 and unknown-token ID 1. Models and the app must use the exact mapping used during training. |
-| `data/test_preprocessing.py` | Test reproducible splits, training-only vocabulary construction, JSON restoration, and protection against silently changing saved IDs. |
-| `data/README.md` | Document preprocessing commands and the shared vocabulary API. |
-
-With the default seed of 42, 90% of SST-2's original training set is used for
-training and 10% for validation. The original labeled validation set becomes the
-test set. Only training sentences contribute to the vocabulary. Every input is
-lowercased, tokenized, and padded or truncated to 32 token IDs. Existing JSON
-vocabularies are checked against the training split before being reused.
-
-### Streamlit files and trained weights
-
-| File/directory | Purpose |
-| --- | --- |
-| `streamlit_app/app.py` | Render the learning path and sentiment model explorer. |
-| `streamlit_app/snn_views.py` | Display SNN neuron controls, activity charts, and temporal predictions. |
-| `streamlit_app/inference.py` | Cache and validate checkpoints and vocabulary, run CPU inference, and expose tensors without padding. |
-| `streamlit_app/checkpoints/` | Hold all four checkpoints, the shared validation report, and exported evaluation metrics. |
-| `streamlit_app/requirements.txt` | Declare Streamlit, PyTorch, snnTorch, Altair, and pandas for inference and visualization. |
-| `streamlit_app/README.md` | Explain installation and how to launch the application. |
-
-The intended training-to-app workflow is:
-
-```text
-SST-2 → shared preprocessing → model's train.py → checkpoints/<model>.pt
-                │                                       │
-                └── vocabulary.json                     │
-                         │                              │
-User text → same Vocabulary → token IDs → architecture + saved weights
-                                                   │
-                                             sentiment result
-```
-
-Training writes the learned weights to disk; Streamlit loads those files for
-FP32, INT8, SNN, and BNN. For each supported model, the app:
-
-1. Import its architecture and instantiate it with the settings used in training.
-2. Read its checkpoint. FP32 supports
-   `torch.load(checkpoint_path, map_location="cpu", weights_only=True)` followed
-   by `model.load_state_dict(checkpoint["model_state_dict"])`.
-3. Verifies and restores the shared vocabulary using `load_checkpoint_vocabulary()`.
-   It accepts the existing LF/CRLF byte hashes and new canonical mapping hashes.
-4. Cache the loaded resources using `@st.cache_resource` and call `model.eval()`.
-   File revisions automatically refresh that cache on the next submission.
-5. Convert the corresponding text field to token IDs, run the model inside
-   `torch.inference_mode()`, and display sentiment and intermediate tensors.
-   Labels come from checkpoint metadata; the committed class order is negative (0), positive (1).
-
-Each checkpoint requires its matching architecture and preprocessing. FP32's
-checkpoint contains `model_state_dict`, the selected epoch's metrics, model and
-training settings, class labels, and vocabulary identification. INT8 and BNN
-loaders restore their packed token tables. SNN loading restores neuron settings
-and simulation length, with membrane state initialized for each forward pass.
-
-## Running the implemented components
-
-From the project root:
-
-```bash
+Running the Application Locally
+1. Clone the repository
+git clone https://github.com/andreasyubeta/ECE425-525-DeepLearning-Project.git
+cd ECE425-525-DeepLearning-Project
+2. Create a virtual environment
+Windows PowerShell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+macOS / Linux
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -r FP-32/requirements.txt -r streamlit_app/requirements.txt
-
-# Optional: prepare the shared data/vocabulary without training.
-python -m data.preprocessing
-
-# Train FP32 and save the best checkpoint. This also prepares the data.
-python FP-32/Train.py
-
-# Fine-tune and export the INT8 and BNN variants from FP32.
-python INT8/Train.py
-python -m BNN.Train
-python -m streamlit_app.evaluate_checkpoints
-
-# Train the spiking model on SST-2.
-python -m SNN.Train
-
-# Launch predictions and visualizations using the committed checkpoints.
+3. Install application dependencies
+python -m pip install --upgrade pip
+python -m pip install -r streamlit_app/requirements.txt
+The Streamlit application requires:
+Streamlit
+PyTorch
+Altair
+pandas
+Jinja2
+snnTorch
+4. Launch the application
+From the project root:
 python -m streamlit run streamlit_app/app.py
-```
+If the browser does not open automatically, visit:
+http://localhost:8501
+The committed checkpoints are included with the repository, so retraining the models is not required to run the application.
 
-The app is available at http://localhost:8501. To run only the app with committed
-checkpoints, install `streamlit_app/requirements.txt`; preparing SST-2 or retraining
-is unnecessary. See the app README for offline verification commands.
+Running the Tests
+From the project root:
+python -m unittest data.test_vocabulary_compatibility streamlit_app.test_inference streamlit_app.test_app streamlit_app.test_snn streamlit_app.test_metrics -v
+Model-specific tests can also be run with:
+python -m unittest discover -s FP-32 -v
+python -m unittest discover -s INT8 -v
+python -m unittest discover -s BNN -v
 
-## Training efficiency logs
+Regenerating the Shared Validation Report
+With the required dependencies installed:
+python -m streamlit_app.evaluate_checkpoints
+This evaluates the shipped checkpoints using the shared SST-2 validation pipeline.
 
-FP32, INT8, and SNN write separate JSONL files under `logs/`. Each run replaces
-that model's previous log. SNN logs firing rates and sparsity for each train and
-validation epoch. Override the path with `--log-file PATH`. See [logging details](logs/README.md).
+Training the Models
+Retraining is not required to use the application. If desired, models can be trained or fine-tuned from the project root.
+FP32
+python FP-32/Train.py
+INT8
+python INT8/Train.py
+BNN
+python -m BNN.Train
+SNN
+python -m SNN.Train
+Additional training dependencies may be required. Refer to the README and requirements.txt file inside each model directory.
 
-## Model architecture and plans
+Understanding the Hardware Estimates
+The application reports several deployment-oriented metrics.
+Parameter Memory
+Estimated memory required to store model parameters.
+Examples from the final checkpoints:
+FP32: 1.60 MiB
+INT8: 441.3 KiB
+BNN: 61.6 KiB
+SNN: 1.73 MiB
+These values do not include all runtime memory, framework overhead, activations, tokenizer storage, or other software costs.
+Forward Bit Operations
+The application estimates the bit-level cost of dense linear and attention operations for the submitted input.
+These are analytical estimates and not direct measurements of hardware energy consumption.
+CPU Forward Time
+The application also displays CPU inference time for individual runs.
+These measurements depend on the host machine and should not be interpreted as universal performance benchmarks.
+This is especially important for the SNN. Sparse spiking computation can offer advantages on specialized event-driven or neuromorphic hardware, while this project executes the SNN using dense PyTorch operations on a conventional CPU.
 
-The initial project designs appear below. The implemented spiking architecture
-and its settings are documented in the [SNN development report](SNN/README.md).
+Key Takeaway
+The project demonstrates that hardware efficiency is not a single metric.
+INT8, binary representations, and spiking computation reduce or alter different parts of the model:
+INT8 provides moderate compression while preserving FP32-like behavior.
+BNN provides aggressive parameter compression using binary embeddings and weights.
+SNN introduces sparse, temporal neural activity but does not automatically reduce parameter memory or CPU execution time.
+FP32 provides the conventional full-precision baseline.
+Similar classification accuracy can therefore hide substantial differences in memory, numerical representation, computation, and internal model behavior.
 
-Using 1 layer, 2 heads, d_model=64, d_ff=128, max_len=32 architecture
+Third-Party Libraries and Data
+This project uses:
+PyTorch — model definition, training, and inference
+Streamlit — interactive web application
+Altair — interactive charts and visualizations
+pandas — data handling
+snnTorch — spiking-neural-network components
+Hugging Face Datasets — SST-2 dataset access
+GLUE / SST-2 — sentiment-classification dataset
+The project builds on transformer attention concepts introduced in Attention Is All You Need, binary-weight training concepts from BinaryConnect, and surrogate-gradient approaches for training spiking neural networks.
 
-We will develop four small transformer-based sentiment classification models using PyTorch. They will use the same text preprocessing and training dataset.  
+Team Contributions
+Noah Monroe
+Developed and trained the INT8 and BNN model variants, helped integrate the trained models into the shared application pipeline, and provided feedback and support during frontend development and testing.
+Andreas Yubeta
+Developed and trained the FP32 and SNN model variants, contributed to backend model integration and evaluation, and provided feedback and support for frontend organization, functionality, and testing.
+Aidan Deogracias
+Led much of the Streamlit frontend development, including the interactive interface, model-comparison workflow, and visualization layout. He also contributed to testing and refinement of the final user experience.
 
- 
+Acknowledgments
+Developed for the University of Arizona ECE 425/525 course.
+We acknowledge the use of ChatGPT and Claude as AI-assisted tools for brainstorming, debugging support, writing refinement, and project development.
+Instructor: Jyotikrishna Dass
 
-Models will have: 
 
-One transformer encoder layer  
-
-Two attention heads 
-
-An embedding dimension of 64 
-
-Maximum input length of 32 tokens 
-
-Vocabulary of roughly 6000 commonly occuring tokens 
-
-A feedforward network  
-
-A final sentiment classification layer  
-
- 
-
- 
-
-Models: 
-
-Conventional Transformer  
-
-32-bit floating point weights and activations  
-
-Implement token embeddings, positional embeddings, multi-head attention, normalization, feedforward, and output layer.  
-
-8-Bit Quantized 
-
-The INT8 variant fine-tunes with 8-bit token embeddings and exports all seven
-linear layers with dynamic INT8 quantization. Position embeddings and
-attention arithmetic use FP32. [INT8 training and results](INT8/README.md)
-
-BNN Transformer
-
-The BNN uses binary weights for the token lookup, Q, K, V, the attention output
-projection, both feed-forward layers, and the classifier. It fine-tunes from
-the FP32 checkpoint with a clipped straight-through estimator. Activations
-and biases use FP32. [BNN training and results](BNN/README.md)
-
-SNN Transformer  
-
-We plan to begin with conventional token embeddings, and then convert them into spiking activity  
-
-Neurons will accumulate input over time and then produce a spike after reaching a threshold value.  
-
-We plan to leverage the snnTorch library to implement the neurons 
